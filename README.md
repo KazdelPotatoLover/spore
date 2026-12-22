@@ -1,6 +1,26 @@
 # spore
 
-**接手开发**：先读[50 路连续会话计划与验收标准](docs/decisions/0009-session-baseline.md)，再看[当前断点](docs/PROGRESS.md)。50 路指模型请求同时在途，已用[本地 HTTP 夹具验证](docs/RESOURCES.md)；以下命令只演示离线运行。
+**接手开发**：先读[50 路连续会话计划与验收标准](docs/decisions/0009-session-baseline.md)，再看[当前断点](docs/PROGRESS.md)。50 路指模型请求同时在途，已用[本地 HTTP 夹具验证](docs/RESOURCES.md)。在线入口只运行一道独立任务，不接入比赛平台。
+
+## 在线单题：deepseek-flash
+
+**会外发题面和工具结果，可能计费。** 在 Linux 或 WSL 仓库根目录，先核对[完整端点和模型名](examples/live.toml)，确认 [样例目录](examples/live) 中只有可外发的资料，再执行：
+
+```sh
+cargo build --locked --release
+bash examples/check-live.sh
+```
+
+[验收脚本](examples/check-live.sh)使用 `SPORE_API_KEY`。未配置时，可在本地交互终端输入不带 `Bearer` 前缀的密钥，输入不回显，脚本退出后不保留。不要把密钥写入配置、命令参数或工作目录。
+
+模型先读 `entry.txt`，再根据其中的文件名读第二笔费用。脚本要求退出码为 0、答案为 `113`（39 + 74）、`reads=2`、`model_calls=3` 或 `4` 且 `reason=accepted`。只猜对答案不能通过样例。样例每次最多输出 512 Token，最多请求 4 次（含重试）。
+
+自定义任务使用 `target/release/spore run --config <文件> --goal <目标> [--expect <答案>]`，需事先配置环境变量。只使用可信配置：
+
+- `endpoint` 是完整 HTTPS 地址。路径以 `/responses` 结尾时请求流式 Responses，收齐后按完整终态处理；其他路径使用非流式 Chat Completions。不自动切换协议或 `model`。
+- `workspace` 的相对路径按配置文件所在目录解析。只提供 `read_text`，每次最多读取 1024 字节。使用独立资料目录，不要指向整个仓库或用户主目录。
+- `max_calls` 为 1–24，`max_output_tokens` 为 1–2048。每次请求限时 30 秒，整个任务 120 秒。标准错误报告请求数、成功读取数、已确认的输入和输出 Token 合计（`confirmed_tokens`）和缺少用量的请求数（`unreported_calls`）。缺回执不代表免费，这些限制不是金额上限。
+- `--expect` 仅在本地去除首尾空白后精确比对，不发送标准答案。候选未通过时可在预算内纠正，最终失败不输出答案。省略时，标准输出仍给出模型答案，但诊断标为 `reason=unverified`。
 
 ## 离线单题
 
