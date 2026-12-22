@@ -111,6 +111,9 @@ where
         }
         Ok(json!({"child_id":id,"status":*rx.borrow()}))
     }
+    pub fn available(&self) -> u64 {
+        self.book.lock().unwrap().available()
+    }
 }
 
 impl<T: Tools + Send, F, M, U> Tools for Family<T, F>
@@ -215,7 +218,7 @@ async fn run_child(
     rt: Arc<Runtime>,
     pending: Pending,
     mut job: Job,
-    mut model: impl Model,
+    model: impl Model + Send,
     tools: impl Tools,
 ) {
     let specs = tools
@@ -225,6 +228,12 @@ async fn run_child(
         .cloned()
         .collect();
     let mut child = Agent::new(&job.task, 24, job.deadline);
+    let mut model = Meter {
+        inner: model,
+        remaining: job.tokens,
+        spent: 0,
+        unknown: 0,
+    };
     let cancel = async {
         tokio::select! {_=rt.cancelled()=>{},_=job.cancel.wait_for(|stop|*stop)=>{}}
     };
@@ -243,15 +252,53 @@ async fn run_child(
         State::Stopped(StopReason::Cancelled) => Status::Cancelled,
         _ => Status::Failed,
     };
-    let unknown = if child.model_calls() == 0 {
-        0
-    } else {
-        job.tokens
-    };
     drop(job._slot);
     pending
         .book
         .lock()
         .unwrap()
-        .settle(&job.task.id, status, 0, unknown);
+        .settle(&job.task.id, status, model.spent, model.unknown);
+}
+
+struct Meter<M> {
+    inner: M,
+    remaining: u64,
+    spent: u64,
+    unknown: u64,
+}
+
+impl<M: Model + Send> Model for Meter<M> {
+    fn retry_after(&self) -> Option<Duration> {
+        self.inner.retry_after()
+    }
+    async fn respond(
+        &mut self,
+        input: crate::llm::Request<'_>,
+    ) -> Result<crate::llm::Turn, crate::llm::ModelError> {
+        use crate::llm::ModelError;
+        // 内部序列化字节作为准入估算，实际结算只用服务回执。
+        let estimate = serde_json::to_vec(&input)
+            .map_err(|_| ModelError::InvalidRequest)?
+            .len() as u64;
+        if estimate >= self.remaining {
+            return Err(ModelError::TooLarge);
+        }
+        let output = (self.remaining - estimate).min(1024);
+        let reservation = estimate + output;
+        self.remaining -= reservation;
+        self.unknown += reservation;
+        self.inner.set_output_limit(output);
+        let reply = self.inner.respond(input).await;
+        if let Some(used) = self.inner.billed_tokens() {
+            if used > self.remaining + reservation {
+                self.unknown += self.remaining;
+                self.remaining = 0;
+                return Err(ModelError::TooLarge);
+            }
+            self.unknown -= reservation;
+            self.remaining = self.remaining + reservation - used;
+            self.spent += used;
+        }
+        reply
+    }
 }

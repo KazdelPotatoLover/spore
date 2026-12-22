@@ -29,6 +29,11 @@ pub struct Request<'a> {
 }
 
 pub trait Model {
+    /// 上一次请求的确认用量。无回执不等于零。
+    fn billed_tokens(&self) -> Option<u64> {
+        None
+    }
+    fn set_output_limit(&mut self, _tokens: u64) {}
     fn retry_after(&self) -> Option<std::time::Duration> {
         None
     }

@@ -60,6 +60,12 @@ pub struct Route<'a, M> {
 }
 
 impl<M: Model + Send> Model for Route<'_, M> {
+    fn billed_tokens(&self) -> Option<u64> {
+        self.client.billed_tokens()
+    }
+    fn set_output_limit(&mut self, tokens: u64) {
+        self.client.set_output_limit(tokens);
+    }
     fn retry_after(&self) -> Option<std::time::Duration> {
         self.client.retry_after()
     }

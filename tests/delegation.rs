@@ -205,3 +205,96 @@ async fn parent_wait_and_child_finish_with_one_execution_model_and_tool_slot() {
     assert_eq!(agent.state(), &State::Completed("parent-result".into()));
     assert_eq!(rt.available(), initial);
 }
+struct Delayed;
+impl Model for Delayed {
+    fn billed_tokens(&self) -> Option<u64> {
+        Some(1200)
+    }
+    async fn respond(&mut self, _: Request<'_>) -> Result<Turn, ModelError> {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        Ok(Turn::Final { text: "ok".into() })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn timeout_is_not_cancellation_and_late_wait_observes_settlement() {
+    let rt = Arc::new(Runtime::new(2, 1, 1, 1).unwrap());
+    let mut family = Family::new(
+        rt.clone(),
+        Book::new("a", limits()).unwrap(),
+        FixtureTools::default(),
+        |_| (Delayed, FixtureTools::default()),
+    )
+    .unwrap();
+    family.begin_round("a", 1);
+    let first = family.invoke(&spawn("s", 3000)).await.outcome.unwrap();
+    assert_eq!(
+        family.invoke(&spawn("s", 3000)).await.outcome.unwrap(),
+        first
+    );
+    let control = |name: &str| ToolCall {
+        id: "c".into(),
+        name: name.into(),
+        arguments: json!({"child_id":first["child_id"],"timeout_ms":1}),
+    };
+    assert_eq!(
+        family.invoke(&control("agent_wait")).await.outcome,
+        Err(ToolError::Timeout)
+    );
+    assert_eq!(
+        family
+            .invoke(&control("agent_status"))
+            .await
+            .outcome
+            .unwrap()["status"],
+        "running"
+    );
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(
+        family.invoke(&control("agent_wait")).await.outcome.unwrap()["status"],
+        json!({"completed":"ok"})
+    );
+    assert_eq!(family.available(), 5800);
+    family.finish().await;
+    assert_eq!(rt.available().agents, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn parent_exit_and_explicit_cancel_return_slots_once() {
+    let rt = Arc::new(Runtime::new(3, 1, 1, 1).unwrap());
+    let mut family = Family::new(
+        rt.clone(),
+        Book::new("a", limits()).unwrap(),
+        FixtureTools::default(),
+        |_| (Delayed, FixtureTools::default()),
+    )
+    .unwrap();
+    family.begin_round("a", 1);
+    let first = family.invoke(&spawn("x", 3000)).await.outcome.unwrap();
+    let second = family.invoke(&spawn("y", 3000)).await.outcome.unwrap();
+    let cancel = ToolCall {
+        id: "c".into(),
+        name: "agent_cancel".into(),
+        arguments: first,
+    };
+    for _ in 0..2 {
+        family.invoke(&cancel).await.outcome.unwrap();
+    }
+    family.finish().await;
+    for args in [cancel.arguments, second] {
+        let status = ToolCall {
+            id: "c".into(),
+            name: "agent_status".into(),
+            arguments: args,
+        };
+        assert_eq!(
+            family.invoke(&status).await.outcome.unwrap()["status"],
+            "cancelled"
+        );
+    }
+    assert_eq!(rt.available().agents, 3);
+    assert_eq!(
+        family.invoke(&spawn("z", 100)).await.outcome,
+        Err(ToolError::Denied)
+    );
+}

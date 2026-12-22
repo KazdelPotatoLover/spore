@@ -23,6 +23,7 @@ pub struct OpenAi {
     model: String,
     usage: Option<Usage>,
     retry_after: Option<Duration>,
+    output_limit: Option<u64>,
 }
 
 impl OpenAi {
@@ -39,6 +40,7 @@ impl OpenAi {
             model: model.into(),
             usage: None,
             retry_after: None,
+            output_limit: None,
         })
     }
 
@@ -130,6 +132,13 @@ impl Choice {
 }
 
 impl Model for OpenAi {
+    fn billed_tokens(&self) -> Option<u64> {
+        let usage = self.usage?;
+        usage.prompt_tokens.checked_add(usage.completion_tokens)
+    }
+    fn set_output_limit(&mut self, tokens: u64) {
+        self.output_limit = Some(tokens);
+    }
     fn retry_after(&self) -> Option<Duration> {
         self.retry_after
     }
@@ -137,10 +146,14 @@ impl Model for OpenAi {
     async fn respond(&mut self, request: Request<'_>) -> Result<Turn, ModelError> {
         self.usage = None;
         self.retry_after = None;
+        let mut data = body(&self.model, request);
+        if let Some(tokens) = self.output_limit {
+            data["max_tokens"] = tokens.into();
+        }
         let response = self
             .client
             .post(self.url.clone())
-            .json(&body(&self.model, request))
+            .json(&data)
             .send()
             .await?;
         self.retry_after = response
