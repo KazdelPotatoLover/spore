@@ -1,8 +1,56 @@
-# Spore 离线镜像达标，正式资源环境待验收
+# Spore 在离线测试中支持 50 个 Agent 同时进行 17 轮对话
 
-D01 通过。D02、D03 只完成开发环境验证，不能据此承诺 6 GB 宿主、10 GB 持久卷或整场比赛的容量。
+在 4 GB 限额内，50 个 Agent 能同时完成依赖多轮证据的路径题。每轮均有 50 个模型请求在途，不是让 50 个空闲任务排队使用少数连接。结论只适用于运行时和本地 HTTP 模型夹具，不能据此推断真实模型答题率或整场比赛的资源上限。
 
-## 测试范围
+## 连续会话只在需要时缩短历史
+
+- 任务只借用原目标和获准工具定义。每个 Agent 按需保存已完成的工具批次、公开正文、错误、未通过的候选及其反馈。每个批次的调用与结果按原顺序成对传递。不同题目、父子任务不共享对话。
+- 自定义模型读取 `Request.history` 后，再读最近一轮的 `assistant`、`previous` 和 `feedback`；构造请求可用 `..Default::default()`。Rust 构造 `Turn::ToolCalls` 时，无正文用 `text: None`。旧 JSON 夹具可省略该字段。
+- [上下文控制](../src/agent/context.rs)按内部 JSON 字节计量，默认 64 KiB，确认目标模型允许的输入余量后可用 `Agent::context_window` 按题设置，最高 256 KiB。它不是预分配大小、HTTP 体积或 Token 数。响应体上限 1 MiB 也不等于可接受的答案长度。
+- 超限才用调用方提供的本地摘要函数或带长度标记的预览替换大结果；仍不足时整轮移除，优先保留首轮和纠错。最近批次保留原件判重。摘要不能保证找回所有细节，关键字段需要由工具或摘要函数明确提取。服务端拒绝上下文时，最多再发一次更短的请求，不重做工具。终态释放早期历史，最近结果随 Agent 释放；没有将完整对话写入 SQLite，模拟赛恢复仍按任务检查点执行。
+
+## 50 路会话的峰值与回收
+
+2026-12-22，WSL2 Ubuntu 26.04、Linux 6.18.33.2 x86_64、Rust 1.98.0、cgroup v2。开发机 /proc/meminfo 采样总量 16,017,052 KiB、可用 11,430,360 KiB；df -B1 构建卷可用 476,241,580,032 字节。6 GB 整机预算中按 2 GB 留给系统等开销，容器实际 memory.max 为 3,999,997,952 字节，memory.swap.max 为 0。该限额不等于在 6 GB 实机上运行。
+
+[会话测试](../tests/openai/sessions.rs)使用 `Runtime::new(50, 4, 50, 8)`，分别为存续、执行、模型和工具槽。每个工作区按题号生成不同的 4×4 费用表。每次请求从回送的读文件结果重新计算最低费用，不保留服务端历史；验收器独立枚举路径。每轮等齐 50 个不同题号后再等待 5 ms。每批共 850 次模型请求、800 次原生读取。固定公式，无随机采样。
+
+下表来自各自独立容器的 memory.peak。每格同进程连续 3 批，包含测试进程、模拟服务、套接字、缓存和临时盘。优化前为 `242722f`，优化后为 `e7681c9`；运行时只有所测增量与相应测试差异，没有新增依赖。每批释放后额度均回到 50/4/50/8，无 OOM。
+
+| 同一输入 | 优化前峰值（字节） | 优化后峰值（字节） | 优化后 3 批墙钟时间 |
+| --- | ---: | ---: | ---: |
+| 常规，末轮最大请求体 4,007 字节 | 21,155,840 | 15,212,544 | 0.95 秒 |
+| 高压，末轮最大请求体 180,343 字节 | 149,491,712 | 118,824,960 | 1.83 秒 |
+
+高压组在短题面上追加 60 KiB，每个工具轮追加 7 KiB 公开文字，窗口设为 256 KiB。末轮用空白将每份有效 JSON 响应补至 1 MiB，保留最后一个字节 100 ms 后统一放行。该负载测试传输和缓冲，不是 1 MiB 有效推理文本。优化后第一批第 1、9、17 次请求到齐时的 memory.current 分别为 15,192,064、25,452,544、34,717,696 字节，末轮等待最后一字节时为 105,463,808 字节。
+
+另测两组高压输入，均用 `e7681c9`，全部验收通过，oom 和 oom_kill 均为 0：
+
+- 4 GB 限额连续 100 批：57.93 秒，完成 5,000 个会话、85,000 次 HTTP 请求和 80,000 次读取。memory.peak 为 136,335,360 字节，pids.peak 为 44。每批工作区销毁后立即采样，memory.current 范围 22,720,512–76,029,952 字节，首末各 10 批均值 31,320,064 / 34,363,392 字节；末批为 34,508,800 字节，进程退出后为 6,172,672 字节。许可归还不等于系统立即回收全部缓存。
+- 默认 Compose 256 MiB、零额外交换，静态测试程序只读挂载，3 批共 1.83 秒，memory.peak 为 120,221,696 字节，pids.peak 为 41，测试后 /tmp 占用 0 KiB。
+
+## 复现连续会话与离线交付
+
+在仓库根目录执行。常规回归不需要 Docker；限额复测使用本地镜像和独立测试程序，禁用外网。去掉 `-e SPORE_LONG_CONTEXT=1` 测常规输入，批数改为 100 可复测持续回收。
+
+```sh
+set -eu
+cargo test --locked --test openai fifty_live_sessions -- --nocapture
+RUSTFLAGS=-Ctarget-feature=+crt-static cargo test --locked --release --target x86_64-unknown-linux-gnu --test openai --no-run
+# 若有多版产物，改用上一步 Cargo 输出的 Executable 路径。
+bin=$(find target/x86_64-unknown-linux-gnu/release/deps -name 'openai-*' -type f -executable)
+test -x "$bin"
+docker run --rm --network none --read-only --memory=4000000000 --memory-swap=4000000000 --pids-limit=64 --cap-drop=ALL --security-opt no-new-privileges --tmpfs /tmp:rw,size=16m,mode=1777 -e TMPDIR=/tmp -e SPORE_SESSION_BATCHES=3 -e SPORE_LONG_CONTEXT=1 -v "$PWD/$bin:/sessions:ro" --entrypoint /bin/sh spore:local -ec '
+  cd /sys/fs/cgroup; cat memory.max memory.swap.max memory.current
+  /sessions --exact sessions::fifty_live_sessions_solve_separate_grids --nocapture
+  cat memory.current memory.peak memory.events pids.peak; du -sk /tmp'
+```
+
+按 [README](../README.md) 在静态测试后重新构建发布版。版本 `e7681c9` 的静态程序为 4,530,000 字节（stat），镜像为 12,953,270 字节（docker image inspect），归档 `target/spore-linux-amd64-e7681c9.tar.gz` 为 5,898,027 字节（stat）。gzip 校验、docker load、单题与跨容器恢复均通过。镜像仍为离线 CLI，不含压测程序；50 路实测走库接口，并未把单题命令或按序模拟赛改成真实平台并发入口。真实模型的 Token 额度、HTTPS、外部工具进程、同机题目环境及完整赛程仍需另测。
+
+## 原 P7 基线的测试范围
+
+以下为原 P7 版本的独立样本。D01 通过。D02、D03 只完成开发环境验证，不能据此承诺 6 GB 宿主、10 GB 持久卷或整场比赛的容量。
 
 - 2026-12-22，分支 `main`。发布程序 `e6dbb51`，镜像 `9c0933f`，Compose `d289975`，压力测试 `3b2e3a0`，恢复测试 `d8e35d1`。实测时各测试文件尚未提交，列出的版本为随后提交的同一内容。既有 README 设计正文、手册与 ADR 保留在工作树，不进镜像。
 - WSL2 Ubuntu 26.04，Linux 6.18.33.2 x86_64，Ryzen 7 8845HS，16 个逻辑 CPU（uname、lscpu）。/proc/meminfo：总量 16,017,052 KiB，采样时可用 11,247,096 KiB。df -B1：构建目录所在卷可用 476,478,291,968 字节；不是专用比赛卷。
