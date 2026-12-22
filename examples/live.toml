@@ -1,0 +1,5 @@
+endpoint = "https://ai-api-gateway.app.baizhi.cloud/api/openai/responses"
+model = "deepseek-flash"
+workspace = "live"
+max_calls = 4
+max_output_tokens = 512
