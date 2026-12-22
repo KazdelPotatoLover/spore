@@ -117,9 +117,7 @@ async fn full_group_queue_refuses_an_extra_request_and_recovers() {
     );
     let req = Request {
         goal: "测试",
-        previous: &[],
-        tools: &[],
-        feedback: None,
+        ..Default::default()
     };
     let (first, second, third) = tokio::join!(biased;a.respond(req),b.respond(req),c.respond(req));
     assert!(first.is_ok() && second.is_ok());

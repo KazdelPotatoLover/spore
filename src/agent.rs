@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use serde::Deserialize;
 
-use crate::llm::{Exchange, ModelError};
+use crate::llm::{Exchange, ModelError, Round};
 use crate::tool::{ToolCall, ToolResult};
 
 mod context;
@@ -39,15 +39,15 @@ pub enum StopReason {
     RejectedAnswer,
 }
 
-/// 一个根任务的串行执行状态，只保留最近一次完整的调用与回填。
+/// 每个任务独占会话。只在产生下一轮时移交上一轮，不复制题面或历史。
 pub struct Agent<'a> {
     task: &'a Task,
     state: State,
-    previous: Vec<Exchange>,
+    history: Vec<Round>,
+    latest: Round,
     input_limit: usize,
     summarize: fn(&serde_json::Value) -> Option<String>,
     repeats: u8,
-    feedback: Option<&'static str>,
     model_calls: usize,
     max_rounds: usize,
     deadline: Instant,
@@ -58,11 +58,11 @@ impl<'a> Agent<'a> {
         Self {
             task,
             state: State::Ready,
-            previous: Vec::new(),
+            history: Vec::new(),
+            latest: Round::default(),
             input_limit: context::INPUT_BYTES,
             summarize: |_| None,
             repeats: 0,
-            feedback: None,
             model_calls: 0,
             max_rounds,
             deadline,
@@ -84,7 +84,14 @@ impl<'a> Agent<'a> {
     }
 
     pub fn previous(&self) -> &[Exchange] {
-        &self.previous
+        &self.latest.exchanges
+    }
+
+    fn record(&mut self, round: Round) {
+        let last = std::mem::replace(&mut self.latest, round);
+        if !last.exchanges.is_empty() || last.assistant.is_some() {
+            self.history.push(last);
+        }
     }
 
     pub fn model_calls(&self) -> usize {
@@ -113,23 +120,25 @@ impl<'a> Agent<'a> {
         for result in &mut results {
             context::limit_result(result);
         }
-        let repeated = calls.len() == self.previous.len()
-            && calls
-                .iter()
-                .zip(&results)
-                .zip(&self.previous)
-                .all(|((call, result), old)| {
+        let repeated = calls.len() == self.latest.exchanges.len()
+            && calls.iter().zip(&results).zip(&self.latest.exchanges).all(
+                |((call, result), old)| {
                     call.name == old.call.name
                         && call.arguments == old.call.arguments
                         && result.outcome == old.result.outcome
-                });
+                },
+            );
         self.repeats = if repeated { self.repeats + 1 } else { 1 };
-        self.feedback = repeated.then_some("重复调用没有新信息，请改变策略。");
-        self.previous = calls
+        let exchanges = calls
             .drain(..)
             .zip(results)
             .map(|(call, result)| Exchange { call, result })
             .collect();
+        self.record(Round {
+            exchanges,
+            feedback: repeated.then_some("重复调用没有新信息，请改变策略。"),
+            assistant: None,
+        });
         self.state = if self.repeats >= 4 {
             State::Stopped(StopReason::NoProgress)
         } else {

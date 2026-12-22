@@ -7,10 +7,10 @@ use spore::llm::openai::OpenAi;
 use spore::llm::{Model, ModelError, Request};
 use spore::tool::FixtureTools;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 
 // 仅监听系统分配的回环端口，每次响应后断开，方便逐轮检查请求。
-async fn serve(listener: &TcpListener, status: u16, reply: &Value) -> Value {
+async fn receive(listener: &TcpListener) -> (TcpStream, Value) {
     let (socket, _) = listener.accept().await.unwrap();
     let mut reader = BufReader::new(socket);
     let mut length = 0;
@@ -26,17 +26,22 @@ async fn serve(listener: &TcpListener, status: u16, reply: &Value) -> Value {
     }
     let mut bytes = vec![0; length];
     reader.read_exact(&mut bytes).await.unwrap();
+    (reader.into_inner(), serde_json::from_slice(&bytes).unwrap())
+}
+
+async fn send(mut socket: TcpStream, status: u16, reply: &Value) {
     let body = reply.to_string();
     let response = format!(
         "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    reader
-        .get_mut()
-        .write_all(response.as_bytes())
-        .await
-        .unwrap();
-    serde_json::from_slice(&bytes).unwrap()
+    socket.write_all(response.as_bytes()).await.unwrap();
+}
+
+async fn serve(listener: &TcpListener, status: u16, reply: &Value) -> Value {
+    let (socket, input) = receive(listener).await;
+    send(socket, status, reply).await;
+    input
 }
 
 async fn local() -> (TcpListener, OpenAi) {
@@ -89,13 +94,79 @@ async fn native_tool_round_trip() {
     assert_eq!((usage.prompt_tokens, usage.completion_tokens), (12, 3));
 }
 #[tokio::test]
+async fn sixteen_batches_keep_the_first_clue_and_each_call_pair() {
+    let (listener, mut model) = local().await;
+    let task = spore::agent::Task {
+        id: "series".into(),
+        goal: "初值 2，每轮累加轮号，返回首项和第 16 项之积。".into(),
+    };
+    let server = async {
+        for n in 0..=16 {
+            let (socket, input) = receive(&listener).await;
+            let m = input["messages"].as_array().unwrap();
+            assert_eq!(m[0]["content"], task.goal);
+            // 第 1 批多一个失败调用；后续批次刻意复用同一 ID。
+            assert_eq!(
+                m.len(),
+                1 + 2 * n + usize::from(n > 0),
+                "第 {} 次请求",
+                n + 1
+            );
+            let mut last = 2;
+            for i in 1..=n {
+                let offset = if i == 1 { 1 } else { 2 * i };
+                let batch = &m[offset];
+                assert_eq!(batch["role"], "assistant");
+                assert_eq!(
+                    batch["tool_calls"].as_array().unwrap().len(),
+                    1 + usize::from(i == 1)
+                );
+                assert_eq!(batch["tool_calls"][0]["id"], "sum");
+                assert_eq!(m[offset + 1]["tool_call_id"], "sum");
+                last = m[offset + 1]["content"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap();
+                assert_eq!(last, 2 + i * (i + 1) / 2);
+            }
+            if n > 0 {
+                assert_eq!(m[3]["tool_call_id"], "bad");
+                assert_eq!(m[3]["content"], r#"{"error":"InvalidArguments"}"#);
+            }
+            let choice = if n == 16 {
+                let first = m[2]["content"].as_str().unwrap().parse::<usize>().unwrap();
+                json!({"finish_reason":"stop","message":{"role":"assistant","content":(first*last).to_string()}})
+            } else {
+                let call = |id: &str, args: Value| {
+                    json!({"id":id,"type":"function","function":{
+                    "name":"fixture_sum","arguments":args.to_string()}})
+                };
+                let mut calls = vec![call("sum", json!({"a":last,"b":n+1}))];
+                if n == 0 {
+                    calls.push(call("bad", json!({})));
+                }
+                json!({"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":calls}})
+            };
+            send(socket, 200, &json!({"choices":[choice]})).await;
+        }
+    };
+    let mut agent = Agent::new(&task, 17, Instant::now() + Duration::from_secs(5));
+    let mut tools = FixtureTools::default();
+    let run = agent.run(&mut model, &mut tools, Instant::now, |s| s == "414");
+    tokio::time::timeout(Duration::from_secs(6), async { tokio::join!(run, server) })
+        .await
+        .unwrap();
+    assert_eq!(agent.state(), &State::Completed("414".into()));
+    assert_eq!((tools.executions(), agent.model_calls()), (16, 17));
+}
+
+#[tokio::test]
 async fn failures_are_classified_without_using_partial_content() {
     let (listener, mut model) = local().await;
     let request = Request {
         goal: "测试",
-        tools: &[],
-        previous: &[],
-        feedback: None,
+        ..Default::default()
     };
     let truncated = json!({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"42"}}]});
     let bad_args = json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[

@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use super::{Agent, State, StopReason, context};
 use crate::kernel::scheduler::Scheduler;
-use crate::llm::{Model, Request, Turn, gateway};
+use crate::llm::{Model, Request, Round, Turn, gateway};
 use crate::resource::budget::Budget;
 use crate::task::manager::Phase;
 use crate::tool::Tools;
@@ -87,15 +87,24 @@ impl Agent<'_> {
             }
 
             let mut request = Request {
-                feedback: self.feedback,
+                history: &self.history,
+                assistant: self.latest.assistant.as_deref(),
+                feedback: self.latest.feedback,
                 goal: &self.task.goal,
                 tools: tools.definitions(),
-                previous: self.previous.as_ref(),
+                previous: &self.latest.exchanges,
             };
+            while !request.history.is_empty()
+                && (force_compact || !context::fits(&request, self.input_limit))
+            {
+                request.history = &request.history[1..];
+                force_compact = false;
+            }
+            let removed = self.history.len() - request.history.len();
             let compacted = force_compact || !context::fits(&request, self.input_limit);
             let view;
             if compacted {
-                let Some(smaller) = context::compact(&self.previous, self.summarize) else {
+                let Some(smaller) = context::compact(request.previous, self.summarize) else {
                     self.state = State::Stopped(StopReason::InputLimit);
                     break;
                 };
@@ -119,9 +128,10 @@ impl Agent<'_> {
                     ),
                 )
                 .await;
+            self.history.drain(..removed);
             force_compact = false;
             self.state = match reply {
-                Err(crate::llm::ModelError::ContextLimit) if !compacted => {
+                Err(crate::llm::ModelError::ContextLimit) if !compacted && removed == 0 => {
                     force_compact = true;
                     State::Ready
                 }
@@ -131,8 +141,12 @@ impl Agent<'_> {
                     State::Stopped(StopReason::OutputLimit)
                 }
                 Ok(Turn::Final { text }) if validate(&text) => State::Completed(text),
-                Ok(Turn::Final { .. }) if self.model_calls < self.max_rounds => {
-                    self.feedback = Some("候选答案未通过验收，请重新检查。");
+                Ok(Turn::Final { text }) if self.model_calls < self.max_rounds => {
+                    self.record(Round {
+                        assistant: Some(text.into()),
+                        feedback: Some("候选答案未通过验收，请重新检查。"),
+                        ..Round::default()
+                    });
                     State::Ready
                 }
                 Ok(Turn::Final { .. }) => State::Stopped(StopReason::RejectedAnswer),

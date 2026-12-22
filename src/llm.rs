@@ -20,8 +20,19 @@ pub struct Exchange {
     pub result: ToolResult,
 }
 
-#[derive(Clone, Copy, serde::Serialize)]
+/// 已结束的一轮；同一批中的调用与回填同序，ID 不跨轮关联。
+#[derive(Default, serde::Serialize)]
+pub struct Round {
+    pub assistant: Option<Box<str>>,
+    pub exchanges: Box<[Exchange]>,
+    pub feedback: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Default, serde::Serialize)]
 pub struct Request<'a> {
+    /// 最近一轮之前的历史，按时间升序。最近一轮单列，允许只压缩其发送视图。
+    pub history: &'a [Round],
+    pub assistant: Option<&'a str>,
     pub feedback: Option<&'a str>,
     pub goal: &'a str,
     pub tools: &'a [ToolSpec],
@@ -84,6 +95,8 @@ impl Model for FakeModel<'_> {
             .ok_or(ModelError::ScriptExhausted)?;
         match (self.turns[..self.sent].last(), request.previous) {
             (None, []) => {}
+            (Some(Turn::Final { text }), [])
+                if request.assistant == Some(text.as_str()) && request.feedback.is_some() => {}
             (Some(Turn::ToolCalls { calls }), feedback)
                 if calls.len() == feedback.len()
                     && calls.iter().zip(feedback).all(|(original, e)| {

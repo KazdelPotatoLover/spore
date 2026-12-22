@@ -20,8 +20,7 @@ async fn fake_requires_the_goal_allowed_tools_and_matching_exchange() {
     let first = Request {
         goal: &f.task.goal,
         tools: allowed.definitions(),
-        previous: &[],
-        feedback: None,
+        ..Default::default()
     };
     for bad in [
         Request { goal: "", ..first },
@@ -164,6 +163,21 @@ async fn rejected_answer_does_not_complete_the_task() {
     assert_eq!(agent.state(), &State::Stopped(StopReason::RejectedAnswer));
     assert_eq!(tools.executions(), 1);
     assert_eq!(agent.in_flight(), 0);
+}
+
+#[tokio::test]
+async fn rejected_candidate_is_sent_back_with_feedback_without_replaying_tools() {
+    let mut f = sum_once();
+    f.model_turns.insert(1, Turn::Final { text: "41".into() });
+    let allowed = FixtureTools::default();
+    let mut model = f.model(&allowed);
+    let mut tools = FixtureTools::default();
+    let mut agent = Agent::new(&f.task, 3, Instant::now() + Duration::from_secs(2));
+    agent
+        .run(&mut model, &mut tools, Instant::now, |s| s == "42")
+        .await;
+    assert_eq!(agent.state(), &State::Completed("42".into()));
+    assert_eq!((tools.executions(), agent.model_calls()), (1, 3));
 }
 
 #[tokio::test]

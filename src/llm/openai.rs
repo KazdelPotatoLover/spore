@@ -5,7 +5,7 @@ use reqwest::{Client, Url, redirect};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Model, ModelError, Request, Turn};
+use super::{Exchange, Model, ModelError, Request, Turn};
 use crate::tool::ToolCall;
 
 const RESPONSE_BYTES: usize = 1024 * 1024;
@@ -50,18 +50,28 @@ impl OpenAi {
     }
 }
 
-fn body(model: &str, request: Request<'_>) -> Value {
-    let mut messages = vec![json!({"role":"user", "content":request.goal})];
-    if !request.previous.is_empty() {
-        let calls: Vec<_> = request.previous.iter().map(|e| {
+fn append_round(
+    messages: &mut Vec<Value>,
+    text: Option<&str>,
+    exchanges: &[Exchange],
+    feedback: Option<&str>,
+) {
+    if !exchanges.is_empty() {
+        let calls: Vec<_> = exchanges.iter().map(|e| {
             let call = &e.call;
             json!({
             "id":call.id, "type":"function", "function":{"name":call.name,"arguments":call.arguments.to_string()}
             })
         }).collect();
-        messages.push(json!({"role":"assistant", "tool_calls":calls}));
+        let mut message = json!({"role":"assistant", "tool_calls":calls});
+        if let Some(text) = text {
+            message["content"] = text.into();
+        }
+        messages.push(message);
+    } else if let Some(text) = text {
+        messages.push(json!({"role":"assistant","content":text}));
     }
-    for exchange in request.previous {
+    for exchange in exchanges {
         let result = &exchange.result;
         let content = match &result.outcome {
             Ok(value) => value.to_string(),
@@ -69,9 +79,27 @@ fn body(model: &str, request: Request<'_>) -> Value {
         };
         messages.push(json!({"role":"tool","tool_call_id":result.call_id,"content":content}));
     }
-    if let Some(feedback) = request.feedback {
+    if let Some(feedback) = feedback {
         messages.push(json!({"role":"user", "content":feedback}));
     }
+}
+
+fn body(model: &str, request: Request<'_>) -> Value {
+    let mut messages = vec![json!({"role":"user", "content":request.goal})];
+    for round in request.history {
+        append_round(
+            &mut messages,
+            round.assistant.as_deref(),
+            &round.exchanges,
+            round.feedback,
+        );
+    }
+    append_round(
+        &mut messages,
+        request.assistant,
+        request.previous,
+        request.feedback,
+    );
     let mut data = json!({"model":model, "messages":messages, "stream":false});
     if !request.tools.is_empty() {
         data["tools"] = request
