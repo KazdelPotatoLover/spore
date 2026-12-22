@@ -127,3 +127,93 @@ async fn full_group_queue_refuses_an_extra_request_and_recovers() {
     assert!(c.respond(req).await.is_ok());
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
+#[derive(Clone)]
+struct Replies(std::collections::VecDeque<Result<Turn, ModelError>>);
+impl Model for Replies {
+    async fn respond(&mut self, request: Request<'_>) -> Result<Turn, ModelError> {
+        if self.0.len() < 4 {
+            assert_eq!(request.previous[0].result.call_id, "call-1");
+        }
+        self.0.pop_front().unwrap()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_only_the_model_request_not_the_previous_tool() {
+    use spore::{agent::StopReason, config::Fixture};
+    let f = Fixture::read(&include_bytes!("fixtures/sum_once.json")[..]).unwrap();
+    for (error, expected, count) in [
+        (ModelError::RateLimited, State::Completed("42".into()), 4),
+        (
+            ModelError::Unauthorized,
+            State::Stopped(StopReason::Model(ModelError::Unauthorized)),
+            2,
+        ),
+    ] {
+        let config: Models = toml::from_str(
+            "mode='single'\ndefault='a'\nallowed=['a']\n[providers.a]\nquota_group='shared'",
+        )
+        .unwrap();
+        let model = Replies(
+            [
+                Ok(f.model_turns[0].clone()),
+                Err(error),
+                Err(ModelError::Unavailable),
+                Ok(f.model_turns[1].clone()),
+            ]
+            .into(),
+        );
+        let gateway = Gateway::new(
+            config,
+            [("a".into(), model)].into(),
+            [("shared".into(), 1)].into(),
+        )
+        .unwrap();
+        let mut agent = Agent::new(&f.task, 5, Instant::now() + Duration::from_secs(5));
+        let mut tools = FixtureTools::default();
+        agent
+            .run(
+                &mut gateway.route("review"),
+                &mut tools,
+                Instant::now,
+                |s| s == "42",
+            )
+            .await;
+        assert_eq!(agent.state(), &expected);
+        assert_eq!(agent.model_calls(), count);
+        assert_eq!(tools.executions(), 1);
+    }
+}
+#[tokio::test(start_paused = true)]
+async fn rate_limit_wait_is_cancellable_and_consumes_no_permit() {
+    struct Limited;
+    impl Model for Limited {
+        fn retry_after(&self) -> Option<Duration> {
+            Some(Duration::from_secs(10))
+        }
+        async fn respond(&mut self, _: Request<'_>) -> Result<Turn, ModelError> {
+            Err(ModelError::RateLimited)
+        }
+    }
+    let task = Task {
+        id: "q".into(),
+        goal: "等待".into(),
+    };
+    let mut agent = Agent::new(&task, 9, Instant::now() + Duration::from_secs(50));
+    let rt = spore::kernel::runtime::Runtime::new(1, 1, 1, 1).unwrap();
+    let mut tools = FixtureTools::default();
+    let mut model = Limited;
+    let check = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let free = rt.available();
+        assert_eq!((free.agents, free.execution, free.models), (0, 1, 1));
+        assert!(rt.shutdown(Duration::from_secs(1)).await);
+    };
+    let (outcome, ()) = tokio::join!(rt.run(&mut agent, &mut model, &mut tools, |_| true), check);
+    outcome.unwrap();
+    assert_eq!(agent.model_calls(), 1);
+    assert_eq!(
+        agent.state(),
+        &State::Stopped(spore::agent::StopReason::Cancelled)
+    );
+}

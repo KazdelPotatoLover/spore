@@ -1,10 +1,10 @@
 use futures_util::FutureExt;
 use std::panic::AssertUnwindSafe;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::{Agent, State, StopReason, context};
 use crate::kernel::scheduler::Scheduler;
-use crate::llm::{Model, ModelError, Request, Turn};
+use crate::llm::{Model, Request, Turn, gateway};
 use crate::resource::budget::Budget;
 use crate::task::manager::Phase;
 use crate::tool::Tools;
@@ -96,13 +96,16 @@ impl Agent<'_> {
             }
             self.state = State::WaitingForModel;
             let reply = scheduler
-                .wait(Phase::WaitingModel, async {
-                    let _permit = budget.models.acquire().await.expect("运行时持有模型池");
-                    self.model_calls += 1;
-                    tokio::time::timeout(Duration::from_secs(30), model.respond(request))
-                        .await
-                        .unwrap_or(Err(ModelError::Timeout))
-                })
+                .wait(
+                    Phase::WaitingModel,
+                    gateway::request(
+                        model,
+                        request,
+                        &budget.models,
+                        &mut self.model_calls,
+                        self.max_rounds,
+                    ),
+                )
                 .await;
             self.state = match reply {
                 Err(error) => State::Stopped(StopReason::Model(error)),

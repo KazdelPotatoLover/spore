@@ -22,6 +22,7 @@ pub struct OpenAi {
     url: Url,
     model: String,
     usage: Option<Usage>,
+    retry_after: Option<Duration>,
 }
 
 impl OpenAi {
@@ -37,6 +38,7 @@ impl OpenAi {
             url,
             model: model.into(),
             usage: None,
+            retry_after: None,
         })
     }
 
@@ -128,15 +130,25 @@ impl Choice {
 }
 
 impl Model for OpenAi {
+    fn retry_after(&self) -> Option<Duration> {
+        self.retry_after
+    }
+
     async fn respond(&mut self, request: Request<'_>) -> Result<Turn, ModelError> {
         self.usage = None;
-        let mut response = self
+        self.retry_after = None;
+        let response = self
             .client
             .post(self.url.clone())
             .json(&body(&self.model, request))
             .send()
-            .await?
-            .error_for_status()?;
+            .await?;
+        self.retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()?.parse().ok())
+            .map(Duration::from_secs);
+        let mut response = response.error_for_status()?;
         if !response.status().is_success() {
             return Err(ModelError::Rejected);
         }

@@ -29,6 +29,9 @@ pub struct Request<'a> {
 }
 
 pub trait Model {
+    fn retry_after(&self) -> Option<std::time::Duration> {
+        None
+    }
     fn respond(
         &mut self,
         request: Request<'_>,

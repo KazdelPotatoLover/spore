@@ -60,8 +60,50 @@ pub struct Route<'a, M> {
 }
 
 impl<M: Model + Send> Model for Route<'_, M> {
+    fn retry_after(&self) -> Option<std::time::Duration> {
+        self.client.retry_after()
+    }
     async fn respond(&mut self, request: Request<'_>) -> Result<Turn, ModelError> {
         let _slot = self.group.acquire().await?;
         self.client.respond(request).await
+    }
+}
+
+/// 只重发相同的模型请求，不回到工具派发。退避时不占执行、模型或服务组许可。
+pub(crate) async fn request(
+    model: &mut impl Model,
+    input: Request<'_>,
+    slots: &tokio::sync::Semaphore,
+    calls: &mut usize,
+    max_calls: usize,
+) -> Result<Turn, ModelError> {
+    use std::time::{Duration, SystemTime};
+    use tokio::time::{sleep, timeout};
+    let mut attempt = 1;
+    loop {
+        let result = {
+            let _permit = slots.acquire().await.expect("运行时持有模型池");
+            *calls += 1;
+            timeout(Duration::from_secs(30), model.respond(input))
+                .await
+                .unwrap_or(Err(ModelError::Timeout))
+        };
+        if attempt == 3
+            || *calls >= max_calls
+            || !matches!(
+                result,
+                Err(ModelError::RateLimited | ModelError::Unavailable | ModelError::Transport)
+            )
+        {
+            return result;
+        }
+        let jitter = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .subsec_nanos()
+            % 50;
+        let delay = Duration::from_millis((100 << (attempt - 1)) + u64::from(jitter));
+        sleep(delay.max(model.retry_after().unwrap_or_default())).await;
+        attempt += 1;
     }
 }
