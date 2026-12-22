@@ -12,14 +12,15 @@ pub enum Turn {
     Final { text: String },
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Exchange {
     pub call: ToolCall,
     pub result: ToolResult,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Request<'a> {
+    pub feedback: Option<&'a str>,
     pub goal: &'a str,
     pub tools: &'a [ToolSpec],
     pub previous: &'a [Exchange],

@@ -21,6 +21,7 @@ async fn fake_requires_the_goal_allowed_tools_and_matching_exchange() {
         goal: &f.task.goal,
         tools: allowed.definitions(),
         previous: &[],
+        feedback: None,
     };
     for bad in [
         Request { goal: "", ..first },

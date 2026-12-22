@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use super::{Agent, State, StopReason};
+use super::{Agent, State, StopReason, context};
 use crate::llm::{Model, ModelError, Request, Turn};
 use crate::tool::Tools;
 
@@ -55,23 +55,36 @@ impl Agent<'_> {
                 break;
             }
 
-            self.state = State::WaitingForModel;
-            self.model_calls += 1;
             let request = Request {
+                feedback: self.feedback,
                 goal: &self.task.goal,
                 tools: tools.definitions(),
                 previous: self.previous.as_ref(),
             };
+            if !context::fits(&request, context::INPUT_BYTES) {
+                self.state = State::Stopped(StopReason::InputLimit);
+                break;
+            }
+            self.state = State::WaitingForModel;
+            self.model_calls += 1;
             let reply = tokio::time::timeout(Duration::from_secs(30), model.respond(request))
                 .await
                 .unwrap_or(Err(ModelError::Timeout));
             self.state = match reply {
                 Err(error) => State::Stopped(StopReason::Model(error)),
+                Ok(Turn::Final { ref text }) if text.len() > context::OUTPUT_BYTES => {
+                    State::Stopped(StopReason::OutputLimit)
+                }
                 Ok(Turn::Final { text }) if validate(&text) => State::Completed(text),
+                Ok(Turn::Final { .. }) if self.model_calls < self.max_rounds => {
+                    self.feedback = Some("候选答案未通过验收，请重新检查。");
+                    State::Ready
+                }
                 Ok(Turn::Final { .. }) => State::Stopped(StopReason::RejectedAnswer),
                 Ok(Turn::ToolCalls { calls }) => {
                     if calls.is_empty()
                         || calls.len() > 8
+                        || !context::fits(&calls, context::OUTPUT_BYTES)
                         || calls.iter().enumerate().any(|(i, c)| {
                             c.id.trim().is_empty()
                                 || calls[..i].iter().any(|prior| prior.id == c.id)
@@ -94,6 +107,8 @@ impl Agent<'_> {
                 if !self.complete_batch(self.model_calls, results) {
                     self.state = State::Stopped(StopReason::MismatchedResult);
                 }
+            }
+            if self.state == State::Ready {
                 tokio::task::yield_now().await;
             }
         }

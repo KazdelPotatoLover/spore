@@ -5,6 +5,7 @@ use serde::Deserialize;
 use crate::llm::{Exchange, ModelError};
 use crate::tool::{ToolCall, ToolResult};
 
+mod context;
 mod executor;
 
 #[derive(Debug, Deserialize)]
@@ -27,6 +28,9 @@ pub enum StopReason {
     RoundLimit,
     Deadline,
     Cancelled,
+    InputLimit,
+    OutputLimit,
+    NoProgress,
     Model(ModelError),
     InvalidBatch,
     MismatchedResult,
@@ -38,6 +42,8 @@ pub struct Agent<'a> {
     task: &'a Task,
     state: State,
     previous: Vec<Exchange>,
+    repeats: u8,
+    feedback: Option<&'static str>,
     model_calls: usize,
     max_rounds: usize,
     deadline: Instant,
@@ -49,6 +55,8 @@ impl<'a> Agent<'a> {
             task,
             state: State::Ready,
             previous: Vec::new(),
+            repeats: 0,
+            feedback: None,
             model_calls: 0,
             max_rounds,
             deadline,
@@ -76,7 +84,7 @@ impl<'a> Agent<'a> {
     }
 
     /// 调用 ID 仅在本轮有效。重复或迟到的结果不能唤醒已结束的任务。
-    pub fn complete_batch(&mut self, round: usize, results: Vec<ToolResult>) -> bool {
+    pub fn complete_batch(&mut self, round: usize, mut results: Vec<ToolResult>) -> bool {
         let State::WaitingForTool(calls) = &mut self.state else {
             return false;
         };
@@ -86,12 +94,31 @@ impl<'a> Agent<'a> {
         {
             return false;
         }
+        for result in &mut results {
+            context::limit_result(result);
+        }
+        let repeated = calls.len() == self.previous.len()
+            && calls
+                .iter()
+                .zip(&results)
+                .zip(&self.previous)
+                .all(|((call, result), old)| {
+                    call.name == old.call.name
+                        && call.arguments == old.call.arguments
+                        && result.outcome == old.result.outcome
+                });
+        self.repeats = if repeated { self.repeats + 1 } else { 1 };
+        self.feedback = repeated.then_some("重复调用没有新信息，请改变策略。");
         self.previous = calls
             .drain(..)
             .zip(results)
             .map(|(call, result)| Exchange { call, result })
             .collect();
-        self.state = State::Ready;
+        self.state = if self.repeats >= 4 {
+            State::Stopped(StopReason::NoProgress)
+        } else {
+            State::Ready
+        };
         true
     }
 }

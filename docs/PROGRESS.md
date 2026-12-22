@@ -2,6 +2,8 @@
 
 ## 2026-12-22 · P1.3 单 Agent 执行边界
 
+**P1 通过。** `src/agent/context.rs` 以内部 JSON 字节计输入（64 KiB），候选答案、工具调用批次和单个回填各限 8192 字节。相同参数和结果连续第 2 次提示改变策略，第 4 次停止，不以换 ID 视作进展。以上为本地运行上限，不是赛方额度。A01–A05、M01 由 `limits`、`parallel`、`single_agent`、`openai` 和单元测试覆盖。§15.4 全部通过，19 项测试；release 运行 `run --fixture tests/fixtures/sum_once.json` 得到 `42`，`state=completed model_calls=2 tool_calls=1 reason=accepted`。下一项 P2.1：有界邮箱和单写入者的事件去重。
+
 - `src/agent/executor.rs` 接受取消信号并限制单请求 30 秒，任务截止更早时按任务截止。`cargo test --offline --locked --test limits` 用暂停时钟模拟永不返回的模型，取消和超时均只请求一次，结束后在途为零。§15.4 检查与 15 项回归通过。仅覆盖当前无子进程的执行路径。
 
 - 基线 `9de9a28`。ADR-006、007，A03、A04：`src/tool/executor.rs` 一批最多 8 项，使用已有间接依赖 futures-util 的有序缓冲同时驱动至多 4 项明确独立的调用，其余串行。只有整批 ID 匹配才提交给下一轮。`cargo test --locked --offline --test parallel` 的暂停时钟测试验证失败先返回、原顺序回填与两次写入不重叠。全套 14 项及 §15.4 检查通过。下一步：时限、取消、无进展和输入输出上限。

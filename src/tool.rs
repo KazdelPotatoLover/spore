@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 pub mod executor;
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolCall {
     pub id: String,
@@ -20,14 +20,15 @@ pub struct ToolSpec {
     pub parameters: Value,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum ToolError {
     UnknownTool,
     InvalidArguments,
     Overflow,
+    OutputLimit,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ToolResult {
     pub call_id: String,
     pub outcome: Result<Value, ToolError>,

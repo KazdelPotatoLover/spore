@@ -64,6 +64,9 @@ fn body(model: &str, request: Request<'_>) -> Value {
         };
         messages.push(json!({"role":"tool","tool_call_id":result.call_id,"content":content}));
     }
+    if let Some(feedback) = request.feedback {
+        messages.push(json!({"role":"user", "content":feedback}));
+    }
     let mut data = json!({"model":model, "messages":messages, "stream":false});
     if !request.tools.is_empty() {
         data["tools"] = request
