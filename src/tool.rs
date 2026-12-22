@@ -1,5 +1,9 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+pub mod executor;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,15 +34,18 @@ pub struct ToolResult {
 }
 
 /// 只暴露本任务获准的定义；实际调用仍需校验名称和参数。
-pub trait Tools {
+pub trait Tools: Sync {
     fn definitions(&self) -> &[ToolSpec];
-    fn invoke(&mut self, call: &ToolCall) -> ToolResult;
+    fn independent(&self, _call: &ToolCall) -> bool {
+        false
+    }
+    fn invoke(&self, call: &ToolCall) -> impl Future<Output = ToolResult> + Send;
 }
 
 /// 离线测试专用，不注册脚本或其他后备执行方式。
 pub struct FixtureTools {
     specs: [ToolSpec; 1],
-    executions: usize,
+    executions: AtomicUsize,
 }
 
 impl Default for FixtureTools {
@@ -54,7 +61,7 @@ impl Default for FixtureTools {
                     "additionalProperties": false
                 }),
             }],
-            executions: 0,
+            executions: AtomicUsize::new(0),
         }
     }
 }
@@ -62,10 +69,10 @@ impl Default for FixtureTools {
 impl FixtureTools {
     /// 不计入执行前被拒绝的请求。
     pub fn executions(&self) -> usize {
-        self.executions
+        self.executions.load(Ordering::Relaxed)
     }
 
-    fn sum(&mut self, args: &Value) -> Result<Value, ToolError> {
+    fn sum(&self, args: &Value) -> Result<Value, ToolError> {
         let Some(object) = args.as_object().filter(|obj| obj.len() == 2) else {
             return Err(ToolError::InvalidArguments);
         };
@@ -76,7 +83,7 @@ impl FixtureTools {
                 .ok_or(ToolError::InvalidArguments)
         };
         let (a, b) = (integer("a")?, integer("b")?);
-        self.executions += 1;
+        self.executions.fetch_add(1, Ordering::Relaxed);
         a.checked_add(b).map(Value::from).ok_or(ToolError::Overflow)
     }
 }
@@ -86,7 +93,11 @@ impl Tools for FixtureTools {
         &self.specs
     }
 
-    fn invoke(&mut self, call: &ToolCall) -> ToolResult {
+    fn independent(&self, call: &ToolCall) -> bool {
+        call.name == self.specs[0].name
+    }
+
+    async fn invoke(&self, call: &ToolCall) -> ToolResult {
         let outcome = if call.name == self.specs[0].name {
             self.sum(&call.arguments)
         } else {
@@ -111,22 +122,22 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sum_preserves_id_and_checks_overflow() {
-        let mut tools = FixtureTools::default();
-        let sum = tools.invoke(&call(json!({"a": -17, "b": 25})));
+    #[tokio::test]
+    async fn sum_preserves_id_and_checks_overflow() {
+        let tools = FixtureTools::default();
+        let sum = tools.invoke(&call(json!({"a": -17, "b": 25}))).await;
         assert_eq!(sum.call_id, "call-1");
         assert_eq!(sum.outcome, Ok(json!(8)));
         for (a, b) in [(i64::MAX, 1), (i64::MIN, -1)] {
-            let result = tools.invoke(&call(json!({"a": a, "b": b})));
+            let result = tools.invoke(&call(json!({"a": a, "b": b}))).await;
             assert_eq!(result.outcome, Err(ToolError::Overflow));
         }
         assert_eq!(tools.executions(), 3);
     }
 
-    #[test]
-    fn invalid_arguments_and_unknown_names_never_execute() {
-        let mut tools = FixtureTools::default();
+    #[tokio::test]
+    async fn invalid_arguments_and_unknown_names_never_execute() {
+        let tools = FixtureTools::default();
         for args in [
             json!({"a": 1}),
             json!({"a": "1", "b": 2}),
@@ -134,13 +145,16 @@ mod tests {
             json!({"a": 1, "b": 2, "extra": 3}),
             json!([1, 2]),
         ] {
-            let result = tools.invoke(&call(args));
+            let result = tools.invoke(&call(args)).await;
             assert_eq!(result.outcome, Err(ToolError::InvalidArguments));
             assert_eq!(result.call_id, "call-1");
         }
         let mut unknown = call(json!({"a": 1, "b": 2}));
         unknown.name = "not_registered".into();
-        assert_eq!(tools.invoke(&unknown).outcome, Err(ToolError::UnknownTool));
+        assert_eq!(
+            tools.invoke(&unknown).await.outcome,
+            Err(ToolError::UnknownTool)
+        );
         assert_eq!(tools.executions(), 0);
     }
 }

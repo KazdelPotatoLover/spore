@@ -5,7 +5,7 @@ use reqwest::{Client, Url, redirect};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Exchange, Model, ModelError, Request, Turn};
+use super::{Model, ModelError, Request, Turn};
 use crate::tool::ToolCall;
 
 const RESPONSE_BYTES: usize = 1024 * 1024;
@@ -47,10 +47,17 @@ impl OpenAi {
 
 fn body(model: &str, request: Request<'_>) -> Value {
     let mut messages = vec![json!({"role":"user", "content":request.goal})];
-    if let Some(Exchange { call, result }) = request.previous {
-        messages.push(json!({"role":"assistant", "tool_calls":[{
+    if !request.previous.is_empty() {
+        let calls: Vec<_> = request.previous.iter().map(|e| {
+            let call = &e.call;
+            json!({
             "id":call.id, "type":"function", "function":{"name":call.name,"arguments":call.arguments.to_string()}
-        }]}));
+            })
+        }).collect();
+        messages.push(json!({"role":"assistant", "tool_calls":calls}));
+    }
+    for exchange in request.previous {
+        let result = &exchange.result;
         let content = match &result.outcome {
             Ok(value) => value.to_string(),
             Err(error) => json!({"error":format!("{error:?}")}).to_string(),
@@ -88,23 +95,24 @@ impl Choice {
         }
         match self.finish_reason.as_str() {
             "tool_calls" => {
-                let [call] = msg["tool_calls"].as_array()?.as_slice() else {
-                    return None;
-                };
-                if call["type"] != "function" {
-                    return None;
+                let mut calls = Vec::new();
+                for call in msg["tool_calls"].as_array()? {
+                    if call["type"] != "function" {
+                        return None;
+                    }
+                    let fun = &call["function"];
+                    let arguments: Value = serde_json::from_str(fun["arguments"].as_str()?).ok()?;
+                    if !arguments.is_object() {
+                        return None;
+                    }
+                    let call = ToolCall {
+                        id: call["id"].as_str()?.to_owned(),
+                        name: fun["name"].as_str()?.to_owned(),
+                        arguments,
+                    };
+                    calls.push(call);
                 }
-                let fun = &call["function"];
-                let arguments: Value = serde_json::from_str(fun["arguments"].as_str()?).ok()?;
-                if !arguments.is_object() {
-                    return None;
-                }
-                let call = ToolCall {
-                    id: call["id"].as_str()?.to_owned(),
-                    name: fun["name"].as_str()?.to_owned(),
-                    arguments,
-                };
-                Some(Turn::ToolCalls { calls: [call] })
+                Some(Turn::ToolCalls { calls })
             }
             "stop" if msg["tool_calls"].is_null() => {
                 let text = msg["content"].as_str()?;

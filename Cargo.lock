@@ -758,6 +758,7 @@ dependencies = [
 name = "spore"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "reqwest",
  "serde",
  "serde_json",

@@ -20,7 +20,7 @@ async fn fake_requires_the_goal_allowed_tools_and_matching_exchange() {
     let first = Request {
         goal: &f.task.goal,
         tools: allowed.definitions(),
-        previous: None,
+        previous: &[],
     };
     for bad in [
         Request { goal: "", ..first },
@@ -31,12 +31,13 @@ async fn fake_requires_the_goal_allowed_tools_and_matching_exchange() {
     ] {
         assert_eq!(model.respond(bad).await, Err(ModelError::InvalidRequest));
     }
-    let Turn::ToolCalls { calls: [call] } = model.respond(first).await.unwrap() else {
+    let Turn::ToolCalls { mut calls } = model.respond(first).await.unwrap() else {
         panic!("首轮应请求工具");
     };
+    let call = calls.remove(0);
     assert_eq!(call.id, "call-1");
-    let mut tools = FixtureTools::default();
-    let result = tools.invoke(&call);
+    let tools = FixtureTools::default();
+    let result = tools.invoke(&call).await;
     let exchange = Exchange { call, result };
     assert_eq!(model.respond(first).await, Err(ModelError::InvalidFeedback));
     let mut wrong_call = exchange.clone();
@@ -47,7 +48,7 @@ async fn fake_requires_the_goal_allowed_tools_and_matching_exchange() {
     wrong_value.result.outcome = Ok(json!(41));
     for wrong in [wrong_call, wrong_id, wrong_value] {
         let request = Request {
-            previous: Some(&wrong),
+            previous: &[wrong],
             ..first
         };
         assert_eq!(
@@ -56,7 +57,7 @@ async fn fake_requires_the_goal_allowed_tools_and_matching_exchange() {
         );
     }
     let second = Request {
-        previous: Some(&exchange),
+        previous: std::slice::from_ref(&exchange),
         ..first
     };
     assert_eq!(
@@ -88,13 +89,13 @@ async fn sum_once_completes_and_ignores_late_completion() {
 
     assert_eq!(agent.state(), &State::Completed("42".into()));
     assert_eq!(agent.in_flight(), initial);
-    let exchange = agent.previous().unwrap().clone();
+    let exchange = agent.previous()[0].clone();
     assert_eq!(exchange.call.id, "call-1");
     assert_eq!(exchange.result.call_id, "call-1");
     assert_eq!(exchange.result.outcome, Ok(f.expected.tool_result.clone()));
-    assert!(!agent.complete_tool(1, exchange.result.clone()));
+    assert!(!agent.complete_batch(1, vec![exchange.result.clone()]));
     agent.run(&mut model, &mut tools, || now, validate).await;
-    assert_eq!(agent.previous(), Some(&exchange));
+    assert_eq!(agent.previous(), &[exchange]);
     assert_eq!(agent.state(), &State::Completed("42".into()));
     assert_eq!(agent.model_calls(), f.expected.model_calls);
     assert_eq!(model.turns_sent(), 2);
@@ -113,10 +114,10 @@ async fn sum_once_completes_and_ignores_late_completion() {
 async fn repeated_unknown_tool_stops_before_the_next_request() {
     let f = sum_once();
     let mut turn = f.model_turns[0].clone();
-    let Turn::ToolCalls { calls: [call] } = &mut turn else {
+    let Turn::ToolCalls { calls } = &mut turn else {
         unreachable!()
     };
-    call.name = "not_registered".into();
+    calls[0].name = "not_registered".into();
     let turns = vec![turn; 4];
     let allowed = FixtureTools::default();
     let mut model = FakeModel::new(
@@ -133,7 +134,7 @@ async fn repeated_unknown_tool_stops_before_the_next_request() {
         .await;
     assert_eq!(agent.state(), &State::Stopped(StopReason::RoundLimit));
     assert_eq!(
-        agent.previous().unwrap().result.outcome,
+        agent.previous()[0].result.outcome,
         Err(ToolError::UnknownTool)
     );
     assert_eq!(agent.model_calls(), 3);

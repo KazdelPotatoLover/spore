@@ -15,7 +15,7 @@ pub struct Task {
 pub enum State {
     Ready,
     WaitingForModel,
-    WaitingForTool(ToolCall),
+    WaitingForTool(Vec<ToolCall>),
     Completed(String),
     Stopped(StopReason),
 }
@@ -25,7 +25,7 @@ pub enum StopReason {
     RoundLimit,
     Deadline,
     Model(ModelError),
-    MissingCallId,
+    InvalidBatch,
     MismatchedResult,
     RejectedAnswer,
 }
@@ -34,7 +34,7 @@ pub enum StopReason {
 pub struct Agent<'a> {
     task: &'a Task,
     state: State,
-    previous: Option<Exchange>,
+    previous: Vec<Exchange>,
     model_calls: usize,
     max_rounds: usize,
     deadline: Instant,
@@ -45,7 +45,7 @@ impl<'a> Agent<'a> {
         Self {
             task,
             state: State::Ready,
-            previous: None,
+            previous: Vec::new(),
             model_calls: 0,
             max_rounds,
             deadline,
@@ -56,8 +56,8 @@ impl<'a> Agent<'a> {
         &self.state
     }
 
-    pub fn previous(&self) -> Option<&Exchange> {
-        self.previous.as_ref()
+    pub fn previous(&self) -> &[Exchange] {
+        &self.previous
     }
 
     pub fn model_calls(&self) -> usize {
@@ -73,17 +73,21 @@ impl<'a> Agent<'a> {
     }
 
     /// 调用 ID 仅在本轮有效。重复或迟到的结果不能唤醒已结束的任务。
-    pub fn complete_tool(&mut self, round: usize, result: ToolResult) -> bool {
-        let State::WaitingForTool(call) = &self.state else {
+    pub fn complete_batch(&mut self, round: usize, results: Vec<ToolResult>) -> bool {
+        let State::WaitingForTool(calls) = &mut self.state else {
             return false;
         };
-        if round != self.model_calls || result.call_id != call.id {
+        if round != self.model_calls
+            || calls.len() != results.len()
+            || calls.iter().zip(&results).any(|(c, r)| c.id != r.call_id)
+        {
             return false;
         }
-        self.previous = Some(Exchange {
-            call: call.clone(),
-            result,
-        });
+        self.previous = calls
+            .drain(..)
+            .zip(results)
+            .map(|(call, result)| Exchange { call, result })
+            .collect();
         self.state = State::Ready;
         true
     }
@@ -119,19 +123,28 @@ impl<'a> Agent<'a> {
                 Err(error) => State::Stopped(StopReason::Model(error)),
                 Ok(Turn::Final { text }) if validate(&text) => State::Completed(text),
                 Ok(Turn::Final { .. }) => State::Stopped(StopReason::RejectedAnswer),
-                Ok(Turn::ToolCalls { calls: [call] }) if call.id.trim().is_empty() => {
-                    State::Stopped(StopReason::MissingCallId)
+                Ok(Turn::ToolCalls { calls }) => {
+                    if calls.is_empty()
+                        || calls.len() > 8
+                        || calls.iter().enumerate().any(|(i, c)| {
+                            c.id.trim().is_empty()
+                                || calls[..i].iter().any(|prior| prior.id == c.id)
+                        })
+                    {
+                        State::Stopped(StopReason::InvalidBatch)
+                    } else {
+                        State::WaitingForTool(calls)
+                    }
                 }
-                Ok(Turn::ToolCalls { calls: [call] }) => State::WaitingForTool(call),
             };
 
-            if let State::WaitingForTool(call) = &self.state {
+            if let State::WaitingForTool(calls) = &self.state {
                 if now() >= self.deadline {
                     self.state = State::Stopped(StopReason::Deadline);
                     break;
                 }
-                let result = tools.invoke(call);
-                if !self.complete_tool(self.model_calls, result) {
+                let results = crate::tool::executor::batch(tools, calls).await;
+                if !self.complete_batch(self.model_calls, results) {
                     self.state = State::Stopped(StopReason::MismatchedResult);
                 }
             }
@@ -152,21 +165,23 @@ mod tests {
         };
         let mut agent = Agent::new(&task, 3, Instant::now());
         agent.model_calls = 2;
-        agent.state = State::WaitingForTool(ToolCall {
+        agent.state = State::WaitingForTool(vec![ToolCall {
             id: "same-id".into(),
             name: "fixture_sum".into(),
             arguments: json!({"a": 1, "b": 2}),
-        });
-        let result = |id: &str| ToolResult {
-            call_id: id.into(),
-            outcome: Ok(json!(3)),
+        }]);
+        let result = |id: &str| {
+            vec![ToolResult {
+                call_id: id.into(),
+                outcome: Ok(json!(3)),
+            }]
         };
-        assert!(!agent.complete_tool(1, result("same-id")));
-        assert!(!agent.complete_tool(2, result("wrong-id")));
+        assert!(!agent.complete_batch(1, result("same-id")));
+        assert!(!agent.complete_batch(2, result("wrong-id")));
         assert_eq!(agent.in_flight(), 1);
-        assert!(agent.previous().is_none());
-        assert!(agent.complete_tool(2, result("same-id")));
-        assert!(!agent.complete_tool(2, result("same-id")));
+        assert!(agent.previous().is_empty());
+        assert!(agent.complete_batch(2, result("same-id")));
+        assert!(!agent.complete_batch(2, result("same-id")));
         assert_eq!(agent.in_flight(), 0);
         assert_eq!(agent.state(), &State::Ready);
     }

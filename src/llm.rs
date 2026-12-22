@@ -5,11 +5,10 @@ pub use crate::error::ModelError;
 use crate::tool::{ToolCall, ToolError, ToolResult, ToolSpec};
 pub mod openai;
 
-/// 单题夹具每轮最多一次工具调用，不能静默丢弃额外调用。
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Turn {
-    ToolCalls { calls: [ToolCall; 1] },
+    ToolCalls { calls: Vec<ToolCall> },
     Final { text: String },
 }
 
@@ -23,7 +22,7 @@ pub struct Exchange {
 pub struct Request<'a> {
     pub goal: &'a str,
     pub tools: &'a [ToolSpec],
-    pub previous: Option<&'a Exchange>,
+    pub previous: &'a [Exchange],
 }
 
 pub trait Model {
@@ -73,11 +72,14 @@ impl Model for FakeModel<'_> {
             .get(self.sent)
             .ok_or(ModelError::ScriptExhausted)?;
         match (self.turns[..self.sent].last(), request.previous) {
-            (None, None) => {}
-            (Some(Turn::ToolCalls { calls: [original] }), Some(Exchange { call, result }))
-                if call == original
-                    && result.call_id == original.id
-                    && result.outcome == self.expected_result => {}
+            (None, []) => {}
+            (Some(Turn::ToolCalls { calls }), feedback)
+                if calls.len() == feedback.len()
+                    && calls.iter().zip(feedback).all(|(original, e)| {
+                        e.call == *original
+                            && e.result.call_id == original.id
+                            && e.result.outcome == self.expected_result
+                    }) => {}
             _ => return Err(ModelError::InvalidFeedback),
         }
         self.sent += 1;

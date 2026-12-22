@@ -94,7 +94,7 @@ async fn failures_are_classified_without_using_partial_content() {
     let request = Request {
         goal: "测试",
         tools: &[],
-        previous: None,
+        previous: &[],
     };
     let truncated = json!({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"42"}}]});
     let bad_args = json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[
