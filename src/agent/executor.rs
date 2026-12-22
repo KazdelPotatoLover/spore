@@ -1,3 +1,5 @@
+use futures_util::FutureExt;
+use std::panic::AssertUnwindSafe;
 use std::time::{Duration, Instant};
 
 use super::{Agent, State, StopReason, context};
@@ -56,7 +58,9 @@ impl Agent<'_> {
             biased;
             _ = cancel => self.state = State::Stopped(StopReason::Cancelled),
             _ = tokio::time::sleep_until(deadline) => self.state = State::Stopped(StopReason::Deadline),
-            _ = self.drive(model, tools, now, validate, budget) => {}
+            result = AssertUnwindSafe(self.drive(model, tools, now, validate, budget)).catch_unwind() => {
+                if result.is_err() { self.state = State::Stopped(StopReason::WorkerFailed); }
+            }
         }
     }
 

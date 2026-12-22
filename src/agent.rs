@@ -28,6 +28,7 @@ pub enum StopReason {
     RoundLimit,
     Deadline,
     Cancelled,
+    WorkerFailed,
     InputLimit,
     OutputLimit,
     NoProgress,

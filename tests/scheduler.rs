@@ -60,7 +60,7 @@ async fn only_the_current_operation_can_become_ready_once() {
     assert!(!owner.accept(owner.event(Signal::Ready)));
     assert_eq!(owner.phase(), Phase::Cancelled);
 }
-use spore::agent::{Agent, State, Task};
+use spore::agent::{Agent, State, StopReason, Task};
 use spore::kernel::runtime::{Admission, Runtime};
 use spore::llm::{Model, ModelError, Request, Turn};
 use spore::tool::FixtureTools;
@@ -179,4 +179,48 @@ async fn tool_wait_does_not_reserve_a_model_or_execution_slot() {
     result.unwrap();
     assert_eq!(agent.state(), &State::Completed("42".into()));
     assert_eq!(rt.available(), initial);
+}
+struct Broken;
+impl Tools for Broken {
+    fn definitions(&self) -> &[ToolSpec] {
+        &[]
+    }
+    async fn invoke(&self, _: &ToolCall) -> ToolResult {
+        panic!("注入工具异常")
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn isolated_failure_and_shutdown_stop_waits_and_return_permits() {
+    let rt = Runtime::new(2, 1, 1, 1).unwrap();
+    let free = rt.available();
+    let f = Fixture::read(&include_bytes!("fixtures/sum_once.json")[..]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut a = Agent::new(&f.task, 2, deadline);
+    let mut model = spore::llm::FakeModel::new(&f.task.goal, &[], &f.model_turns, Ok(42.into()));
+    rt.run(&mut a, &mut model, &mut Broken, |_| false)
+        .await
+        .unwrap();
+    assert_eq!(a.state(), &State::Stopped(StopReason::WorkerFailed));
+    assert_eq!(rt.available(), free);
+
+    let mut b = Agent::new(&f.task, 1, deadline);
+    let mut slow = Answer(500);
+    let mut tools = FixtureTools::default();
+    let waiting = rt.run(&mut b, &mut slow, &mut tools, |_| true);
+    let shutdown = async {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(rt.available().models, 0);
+        assert!(rt.shutdown(Duration::from_millis(50)).await);
+    };
+    let (run, backoff, ()) = tokio::join!(waiting, rt.backoff(Duration::from_secs(1)), shutdown);
+    run.unwrap();
+    assert!(!backoff);
+    assert_eq!(b.state(), &State::Stopped(StopReason::Cancelled));
+    assert!(!b.complete_batch(1, vec![]));
+    assert_eq!(rt.available(), free);
+    assert_eq!(
+        rt.run(&mut b, &mut slow, &mut tools, |_| true).await,
+        Err(Admission::Closed)
+    );
 }
