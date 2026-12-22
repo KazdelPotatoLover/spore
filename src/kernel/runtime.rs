@@ -14,6 +14,7 @@ pub enum Admission {
 pub struct Runtime {
     budget: Budget,
     max_agents: u32,
+    max_tools: u32,
     stopping: watch::Sender<bool>,
 }
 
@@ -33,6 +34,7 @@ impl Runtime {
         Ok(Self {
             budget: Budget::new(agents, execution, models, tools),
             max_agents: agents.try_into().map_err(|_| "存续名额超过可核算上限")?,
+            max_tools: tools.try_into().map_err(|_| "工具名额超过可核算上限")?,
             stopping: watch::channel(false).0,
         })
     }
@@ -54,13 +56,14 @@ impl Runtime {
         }
     }
 
-    /// 返回 false 表示仍有未归还的存续名额，不能假定已经清理完毕。
+    /// 阻塞操作可能晚于任务结束，必须同时等到实际工具许可归还。
     pub async fn shutdown(&self, grace: Duration) -> bool {
         self.stopping.send_replace(true);
-        matches!(
-            tokio::time::timeout(grace, self.budget.agents.acquire_many(self.max_agents)).await,
-            Ok(Ok(_))
-        )
+        let drain = async {
+            let _agents = self.budget.agents.acquire_many(self.max_agents).await?;
+            self.budget.tools.acquire_many(self.max_tools).await
+        };
+        matches!(tokio::time::timeout(grace, drain).await, Ok(Ok(_)))
     }
 
     /// 不为超额请求创建等待任务；调用方保留原任务，可稍后重试。
@@ -91,4 +94,12 @@ impl Runtime {
             .await;
         Ok(())
     }
+}
+#[tokio::test(start_paused = true)]
+async fn shutdown_waits_for_tools_even_after_agent_exit() {
+    let runtime = Runtime::new(1, 1, 1, 1).unwrap();
+    let permit = runtime.budget.tools.clone().acquire_owned().await.unwrap();
+    assert!(!runtime.shutdown(Duration::from_secs(1)).await);
+    drop(permit);
+    assert!(runtime.shutdown(Duration::from_secs(1)).await);
 }

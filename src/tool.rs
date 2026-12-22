@@ -4,6 +4,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub mod executor;
+mod native;
+pub mod registry;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +28,8 @@ pub enum ToolError {
     InvalidArguments,
     Overflow,
     OutputLimit,
+    Denied,
+    Io,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -41,6 +45,17 @@ pub trait Tools: Sync {
         false
     }
     fn invoke(&self, call: &ToolCall) -> impl Future<Output = ToolResult> + Send;
+    /// 转交实际执行者持有，避免取消调用方时提前归还阻塞任务名额。
+    fn invoke_permitted(
+        &self,
+        call: &ToolCall,
+        permit: tokio::sync::OwnedSemaphorePermit,
+    ) -> impl Future<Output = ToolResult> + Send {
+        async move {
+            let _permit = permit;
+            self.invoke(call).await
+        }
+    }
 }
 
 /// 离线测试专用，不注册脚本或其他后备执行方式。

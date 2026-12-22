@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use tokio::sync::Semaphore;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,7 +13,7 @@ pub(crate) struct Budget {
     pub agents: Semaphore,
     pub execution: Semaphore,
     pub models: Semaphore,
-    pub tools: Semaphore,
+    pub tools: Arc<Semaphore>,
 }
 
 impl Budget {
@@ -21,7 +22,7 @@ impl Budget {
             agents: Semaphore::new(agents),
             execution: Semaphore::new(execution),
             models: Semaphore::new(models),
-            tools: Semaphore::new(tools),
+            tools: Arc::new(Semaphore::new(tools)),
         }
     }
     pub fn available(&self) -> Capacity {

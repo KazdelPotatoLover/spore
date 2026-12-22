@@ -6,11 +6,15 @@ use super::{ToolCall, ToolResult, Tools};
 pub(crate) async fn batch(
     tools: &impl Tools,
     mut calls: &[ToolCall],
-    permits: &tokio::sync::Semaphore,
+    permits: &std::sync::Arc<tokio::sync::Semaphore>,
 ) -> Vec<ToolResult> {
     let invoke = |call| async move {
-        let _permit = permits.acquire().await.expect("运行时持有工具池");
-        tools.invoke(call).await
+        let permit = permits
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("运行时持有工具池");
+        tools.invoke_permitted(call, permit).await
     };
     let mut results = Vec::with_capacity(calls.len());
     while let Some(first) = calls.first() {
