@@ -9,8 +9,11 @@ use spore::tool::FixtureTools;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
+#[path = "openai/sessions.rs"]
+mod sessions;
+
 // 仅监听系统分配的回环端口，每次响应后断开，方便逐轮检查请求。
-async fn receive(listener: &TcpListener) -> (TcpStream, Value) {
+async fn receive(listener: &TcpListener) -> (TcpStream, Value, usize) {
     let (socket, _) = listener.accept().await.unwrap();
     let mut reader = BufReader::new(socket);
     let mut length = 0;
@@ -26,7 +29,11 @@ async fn receive(listener: &TcpListener) -> (TcpStream, Value) {
     }
     let mut bytes = vec![0; length];
     reader.read_exact(&mut bytes).await.unwrap();
-    (reader.into_inner(), serde_json::from_slice(&bytes).unwrap())
+    (
+        reader.into_inner(),
+        serde_json::from_slice(&bytes).unwrap(),
+        length,
+    )
 }
 
 async fn send(mut socket: TcpStream, status: u16, reply: &Value) {
@@ -39,7 +46,7 @@ async fn send(mut socket: TcpStream, status: u16, reply: &Value) {
 }
 
 async fn serve(listener: &TcpListener, status: u16, reply: &Value) -> Value {
-    let (socket, input) = receive(listener).await;
+    let (socket, input, _) = receive(listener).await;
     send(socket, status, reply).await;
     input
 }
@@ -103,7 +110,7 @@ async fn sixteen_batches_keep_the_first_clue_and_each_call_pair() {
     };
     let server = async {
         for n in 0..=16 {
-            let (socket, input) = receive(&listener).await;
+            let (socket, input, _) = receive(&listener).await;
             let m = input["messages"].as_array().unwrap();
             assert_eq!(m[0]["content"], task.goal);
             // 第 1 批多一个失败调用；后续批次刻意复用同一 ID。
