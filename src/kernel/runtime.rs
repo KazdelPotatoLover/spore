@@ -42,6 +42,17 @@ impl Runtime {
         self.budget.available()
     }
 
+    pub(crate) fn admit(&self) -> Result<tokio::sync::OwnedSemaphorePermit, Admission> {
+        if *self.stopping.borrow() {
+            return Err(Admission::Closed);
+        }
+        self.budget
+            .agents
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Admission::Busy)
+    }
+
     async fn cancelled(&self) {
         let mut signal = self.stopping.subscribe();
         let _ = signal.wait_for(|stop| *stop).await;
@@ -74,14 +85,7 @@ impl Runtime {
         tools: &mut impl Tools,
         validate: impl Fn(&str) -> bool,
     ) -> Result<(), Admission> {
-        if *self.stopping.borrow() {
-            return Err(Admission::Closed);
-        }
-        let _active = self
-            .budget
-            .agents
-            .try_acquire()
-            .map_err(|_| Admission::Busy)?;
+        let _active = self.admit()?;
         agent
             .run_with(
                 model,

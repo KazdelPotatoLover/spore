@@ -6,6 +6,7 @@ use crate::llm::{Exchange, ModelError};
 use crate::tool::{ToolCall, ToolResult};
 
 mod context;
+pub mod delegation;
 mod executor;
 
 #[derive(Debug, Deserialize)]

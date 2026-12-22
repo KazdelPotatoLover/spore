@@ -36,6 +36,7 @@ pub enum ToolError {
     Timeout,
     ProcessFailed,
     CleanupPending,
+    Budget,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]

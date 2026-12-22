@@ -10,7 +10,7 @@ pub struct Capacity {
 }
 
 pub(crate) struct Budget {
-    pub agents: Semaphore,
+    pub agents: Arc<Semaphore>,
     pub execution: Semaphore,
     pub models: Semaphore,
     pub tools: Arc<Semaphore>,
@@ -19,7 +19,7 @@ pub(crate) struct Budget {
 impl Budget {
     pub fn new(agents: usize, execution: usize, models: usize, tools: usize) -> Self {
         Self {
-            agents: Semaphore::new(agents),
+            agents: Arc::new(Semaphore::new(agents)),
             execution: Semaphore::new(execution),
             models: Semaphore::new(models),
             tools: Arc::new(Semaphore::new(tools)),
