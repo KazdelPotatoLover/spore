@@ -6,5 +6,6 @@ pub mod error;
 pub mod kernel;
 pub mod llm;
 pub mod resource;
+pub mod skill;
 pub mod task;
 pub mod tool;
