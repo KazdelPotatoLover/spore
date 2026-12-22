@@ -1,15 +1,51 @@
 use super::lease::{Event, Lease};
 use crate::storage::sqlite::Store;
 use rusqlite::{OptionalExtension, Result, params};
+use std::collections::BTreeSet;
 
 pub struct Manager<'a> {
     store: &'a mut Store,
     run: &'a str,
+    checked: bool,
 }
 
 impl<'a> Manager<'a> {
     pub fn new(store: &'a mut Store, run: &'a str) -> Self {
-        Self { store, run }
+        Self {
+            store,
+            run,
+            checked: false,
+        }
+    }
+
+    /// 仅在平台能确认所有在途操作的最终状态时传入完整占用集。
+    pub fn reconcile(&mut self, live: Option<&BTreeSet<Lease>>) -> Result<bool> {
+        self.checked = false;
+        let Some(live) = live else { return Ok(false) };
+        self.store.before_write()?;
+        let tx = self.store.db.transaction()?;
+        let local = tx
+            .prepare("SELECT question,epoch FROM leases")?
+            .query_map([], |r| {
+                Ok(Lease {
+                    question: r.get(0)?,
+                    epoch: r.get(1)?,
+                })
+            })?
+            .collect::<Result<BTreeSet<_>>>()?;
+        if !live.is_subset(&local) {
+            return Ok(false);
+        }
+        for l in local.difference(live) {
+            tx.execute("DELETE FROM leases WHERE epoch=?", [l.epoch])?;
+        }
+        tx.execute(
+            "UPDATE leases SET state='running' WHERE state<>'running'",
+            [],
+        )?;
+        tx.commit()?;
+        self.checked = true;
+        Ok(true)
     }
 
     pub fn occupied(&self) -> Result<u32> {
@@ -20,6 +56,9 @@ impl<'a> Manager<'a> {
 
     /// 用一条语句完成全局容量检查、占位和开启意图登记。
     pub fn reserve(&mut self, question: &str, now: i64) -> Result<Option<Lease>> {
+        if !self.checked {
+            return Ok(None);
+        }
         self.store.before_write()?;
         self.store
             .db
@@ -39,6 +78,9 @@ impl<'a> Manager<'a> {
     }
 
     pub fn usable(&self, l: &Lease) -> Result<bool> {
+        if !self.checked {
+            return Ok(false);
+        }
         self.store.db.query_row("SELECT EXISTS(SELECT 1 FROM leases WHERE run_id=? AND question=? AND epoch=? AND state='running')",params![self.run,l.question,l.epoch],|r|r.get(0))
     }
 

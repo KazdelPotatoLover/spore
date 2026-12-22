@@ -32,6 +32,7 @@ fn rotation_waits_for_confirmation_and_rejects_stale_references() {
     db.start("r", 100, 0, &[]).unwrap();
     let mut m = Manager::new(&mut db, "r");
     let mut p = Platform::default();
+    assert!(m.reconcile(Some(&p.live)).unwrap());
     let a = p.open(&mut m, "甲");
     let b = p.open(&mut m, "乙");
     p.open(&mut m, "丙");
@@ -86,6 +87,7 @@ fn opening_timeout_is_not_a_free_slot() {
     drop(old);
     let mut db = Store::open(&path).unwrap();
     let mut m = Manager::new(&mut db, "r");
+    assert!(m.reconcile(Some(&BTreeSet::new())).unwrap());
     let a = m.reserve("A", 1).unwrap().unwrap();
     assert!(m.event(&a, Event::Timeout).unwrap());
     assert!(!m.event(&a, Event::Opened).unwrap());
@@ -93,4 +95,60 @@ fn opening_timeout_is_not_a_free_slot() {
     assert_eq!(m.occupied().unwrap(), 1);
     assert!(m.event(&a, Event::Closed).unwrap());
     assert!(m.reserve("A", 10).unwrap().is_none());
+}
+
+#[test]
+fn restart_after_dispatch() {
+    use std::{process::Command, time::Duration};
+    if let Some(dir) = std::env::var_os("SPORE_TEST_CHILD") {
+        let dir = std::path::Path::new(&dir);
+        let mut db = Store::open(&dir.join("run.db")).unwrap();
+        db.start("r", 100, 0, &[]).unwrap();
+        let mut m = Manager::new(&mut db, "r");
+        assert!(m.reconcile(Some(&BTreeSet::new())).unwrap());
+        let l = m.reserve("己", 0).unwrap().unwrap();
+        std::fs::write(dir.join("platform"), l.epoch.to_string()).unwrap();
+        std::thread::sleep(Duration::from_secs(10));
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let external = dir.path().join("platform");
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "restart_after_dispatch"])
+        .env("SPORE_TEST_CHILD", dir.path())
+        .spawn()
+        .unwrap();
+    for _ in 0..500 {
+        if external.metadata().is_ok_and(|m| m.len() > 0) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+    let l = Lease {
+        question: "己".into(),
+        epoch: std::fs::read_to_string(external).unwrap().parse().unwrap(),
+    };
+    let mut db = Store::open(&dir.path().join("run.db")).unwrap();
+    let mut m = Manager::new(&mut db, "r");
+    assert!(m.reserve("庚", 1).unwrap().is_none());
+    assert!(!m.reconcile(None).unwrap());
+    let mut p = Platform::default();
+    p.live.insert(Lease {
+        question: "外部".into(),
+        epoch: 99,
+    });
+    assert!(!m.reconcile(Some(&p.live)).unwrap());
+    assert!(m.reserve("庚", 2).unwrap().is_none());
+    assert_eq!(m.occupied().unwrap(), 1);
+    p.live = BTreeSet::from([l.clone()]);
+    assert!(m.reconcile(Some(&p.live)).unwrap());
+    assert!(m.usable(&l).unwrap());
+    assert!(m.reserve("己", 3).unwrap().is_none());
+    p.open(&mut m, "庚");
+    p.open(&mut m, "辛");
+    assert!(m.reserve("壬", 4).unwrap().is_none());
+    assert_eq!(p.peak, 3);
+    println!("t5 recovered_epoch={} external_peak={}", l.epoch, p.peak);
 }
