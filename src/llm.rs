@@ -3,6 +3,8 @@ use serde_json::Value;
 
 pub use crate::error::ModelError;
 use crate::tool::{ToolCall, ToolError, ToolResult, ToolSpec};
+pub mod gateway;
+mod limiter;
 pub mod openai;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

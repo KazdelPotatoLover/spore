@@ -10,6 +10,7 @@ pub enum ModelError {
     Transport,
     Unauthorized,
     RateLimited,
+    Busy,
     Unavailable,
     Rejected,
 }

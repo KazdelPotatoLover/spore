@@ -16,6 +16,7 @@ pub struct Usage {
     pub completion_tokens: u64,
 }
 
+#[derive(Clone)]
 pub struct OpenAi {
     client: Client,
     url: Url,

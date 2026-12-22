@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::Read;
 
 use serde::Deserialize;
@@ -8,6 +9,29 @@ use crate::llm::{FakeModel, Turn};
 use crate::tool::{FixtureTools, Tools};
 
 const MAX_FIXTURE_BYTES: u64 = 64 * 1024;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Single,
+    Multi,
+}
+
+#[derive(Deserialize)]
+pub struct Provider {
+    pub quota_group: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Models {
+    pub mode: Mode,
+    pub default: String,
+    pub allowed: Vec<String>,
+    #[serde(default)]
+    pub stages: BTreeMap<String, String>,
+    pub providers: BTreeMap<String, Provider>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
