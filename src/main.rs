@@ -1,3 +1,5 @@
+mod live;
+
 use std::fs::File;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -26,6 +28,14 @@ async fn main() -> ExitCode {
             Ok(fixture) => run(fixture).await,
             Err(message) => Err(message),
         },
+        [cmd, flag, path, g, goal] if cmd == "run" && flag == "--config" && g == "--goal" => {
+            live::run(Path::new(path), goal, None).await
+        }
+        [cmd, flag, path, g, goal, e, expected]
+            if cmd == "run" && flag == "--config" && g == "--goal" && e == "--expect" =>
+        {
+            live::run(Path::new(path), goal, Some(expected)).await
+        }
         [cmd, flag, path] if (cmd == "simulate" || cmd == "resume") && flag == "--config" => {
             simulate(Path::new(path), cmd == "resume", usize::MAX).await
         }
@@ -38,7 +48,7 @@ async fn main() -> ExitCode {
             }
         }
         _ => Err(
-            "用法：spore run --fixture <文件> | simulate --config <文件> [--pause-after N] | resume --config <文件>",
+            "用法：spore run --fixture <文件> | run --config <文件> --goal <目标> [--expect <答案>] | simulate --config <文件> [--pause-after N] | resume --config <文件>",
         ),
     };
     if let Err(message) = result {
@@ -56,7 +66,7 @@ struct Config {
     strategy: Strategy,
 }
 
-async fn simulate(path: &Path, resume: bool, limit: usize) -> Result<(), &'static str> {
+fn read_config(path: &Path) -> Result<String, &'static str> {
     let mut text = String::new();
     File::open(path)
         .map_err(|_| "无法打开配置")?
@@ -66,6 +76,11 @@ async fn simulate(path: &Path, resume: bool, limit: usize) -> Result<(), &'stati
     if text.len() > 4096 {
         return Err("配置超过 4 KiB");
     }
+    Ok(text)
+}
+
+async fn simulate(path: &Path, resume: bool, limit: usize) -> Result<(), &'static str> {
+    let text = read_config(path)?;
     let config: Config =
         toml::from_str(&text).map_err(|_| "检查模拟配置字段 database、run_id、strategy")?;
     let id = config.run_id.trim();

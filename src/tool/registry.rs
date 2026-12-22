@@ -1,10 +1,12 @@
 use super::{ToolCall, ToolError, ToolResult, ToolSpec, Tools, native};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::OwnedSemaphorePermit;
 
 /// 一个任务的工具快照。注册时过滤，派发前再次核对当前权限。
 pub struct Registry<'a> {
     root: PathBuf,
+    reads: AtomicUsize,
     allowed: &'a (dyn Fn(&str) -> bool + Sync),
     specs: Vec<ToolSpec>,
     #[cfg(unix)]
@@ -20,11 +22,17 @@ impl<'a> Registry<'a> {
             .collect();
         Ok(Self {
             root,
+            reads: AtomicUsize::new(0),
             allowed,
             specs,
             #[cfg(unix)]
             scripts: Default::default(),
         })
+    }
+
+    /// 成功的原生文件读取次数，不含被拒绝的调用。
+    pub fn reads(&self) -> usize {
+        self.reads.load(Ordering::Relaxed)
     }
 
     /// 仅供宿主注册审核过的只读脚本，模型只能提供一个普通字符串参数。
@@ -82,12 +90,14 @@ impl<'a> Registry<'a> {
             .ok_or(ToolError::InvalidArguments)?
             .to_owned();
         let root = self.root.clone();
-        tokio::task::spawn_blocking(move || {
+        let value = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             native::read(&root, Path::new(&path))
         })
         .await
-        .map_err(|_| ToolError::Io)?
+        .map_err(|_| ToolError::Io)??;
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        Ok(value)
     }
 }
 

@@ -9,6 +9,8 @@ use spore::tool::FixtureTools;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
+#[path = "openai/live.rs"]
+mod live;
 #[path = "openai/responses.rs"]
 mod responses;
 #[path = "openai/sessions.rs"]

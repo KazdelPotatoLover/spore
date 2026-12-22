@@ -30,6 +30,8 @@ pub struct OpenAi {
     authorization: Option<HeaderValue>,
     model: String,
     usage: Option<Usage>,
+    reported: usize,
+    tokens: u64,
     retry_after: Option<Duration>,
     output_limit: Option<u64>,
 }
@@ -48,6 +50,8 @@ impl OpenAi {
             authorization: None,
             model: model.into(),
             usage: None,
+            reported: 0,
+            tokens: 0,
             retry_after: None,
             output_limit: None,
         })
@@ -77,6 +81,11 @@ impl OpenAi {
     /// 最近一次请求的服务端用量，缺失时不推算为零。
     pub fn usage(&self) -> Option<Usage> {
         self.usage
+    }
+
+    /// 返回本客户端收到用量的请求数及其合计 Token，不估算缺失回执。
+    pub fn confirmed_usage(&self) -> (usize, u64) {
+        (self.reported, self.tokens)
     }
 }
 
@@ -291,16 +300,24 @@ impl Model for OpenAi {
             }
             bytes.extend_from_slice(&chunk);
         }
-        if responses {
+        let (turn, usage) = if responses {
             let (turn, usage) = responses::parse(&bytes).ok_or(ModelError::Protocol)?;
-            self.usage = usage;
-            return Ok(turn);
-        }
-        let Reply {
-            choices: [choice],
-            usage,
-        } = serde_json::from_slice(&bytes).map_err(|_| ModelError::Protocol)?;
+            (Some(turn), usage)
+        } else {
+            let Reply {
+                choices: [choice],
+                usage,
+            } = serde_json::from_slice(&bytes).map_err(|_| ModelError::Protocol)?;
+            (choice.turn(), usage)
+        };
         self.usage = usage;
-        choice.turn().ok_or(ModelError::Protocol)
+        if let Some(tokens) = self.billed_tokens() {
+            self.tokens = self
+                .tokens
+                .checked_add(tokens)
+                .ok_or(ModelError::Protocol)?;
+            self.reported += 1;
+        }
+        turn.ok_or(ModelError::Protocol)
     }
 }
