@@ -5,6 +5,27 @@ fn platform() -> FakeCompetition {
 }
 
 #[test]
+fn ready_work_does_not_wait_for_all_assessments() {
+    use spore::competition::strategy::{Stage::*, Strategy::*};
+    let p = platform();
+    let paper = p.paper();
+    let ready = Ready { since: 0 };
+    let mut stages = [ready, Assessing, Assessing];
+    assert_eq!(Dynamic.next(paper, &stages, 0), Some(0));
+    stages = [ready; 3];
+    assert_eq!(Ordered.next(paper, &stages, 1), Some(0));
+    assert_eq!(Dynamic.next(paper, &stages, 1), Some(1));
+    for t in 0..10000 {
+        stages[0] = if t % 2 == 0 { Stalled } else { ready };
+        assert_eq!(Dynamic.next(paper, &stages, 2), Some(1));
+    }
+    stages[1] = Submitted(0);
+    assert_eq!(Dynamic.next(paper, &stages, 49), Some(2));
+    assert_eq!(Dynamic.next(paper, &stages, 50), None);
+    assert_eq!(Ordered.next(paper, &stages, 50), None);
+}
+
+#[test]
 fn all_questions_are_visible_but_scores_wait_for_the_judge() {
     let mut p = platform();
     let questions = &p.paper().questions;
