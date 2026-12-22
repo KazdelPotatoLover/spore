@@ -60,3 +60,123 @@ async fn only_the_current_operation_can_become_ready_once() {
     assert!(!owner.accept(owner.event(Signal::Ready)));
     assert_eq!(owner.phase(), Phase::Cancelled);
 }
+use spore::agent::{Agent, State, Task};
+use spore::kernel::runtime::{Admission, Runtime};
+use spore::llm::{Model, ModelError, Request, Turn};
+use spore::tool::FixtureTools;
+use std::time::{Duration, Instant};
+
+struct Answer(u64);
+impl Model for Answer {
+    async fn respond(&mut self, _: Request<'_>) -> Result<Turn, ModelError> {
+        tokio::time::sleep(Duration::from_millis(self.0)).await;
+        Ok(Turn::Final { text: "ok".into() })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_releases_execution_and_overload_recovers() {
+    let rt = Runtime::new(2, 1, 2, 1).unwrap();
+    let initial = rt.available();
+    let task = |id: &str| Task {
+        id: id.into(),
+        goal: "测试".into(),
+    };
+    let (a, b, c) = (task("a"), task("b"), task("c"));
+    let until = Instant::now() + Duration::from_secs(2);
+    let mut slow = Agent::new(&a, 1, until);
+    let mut fast = Agent::new(&b, 1, until);
+    let mut extra = Agent::new(&c, 1, until);
+    let mut slow_model = Answer(500);
+    let mut fast_model = Answer(20);
+    let mut tools = FixtureTools::default();
+    let mut tools2 = FixtureTools::default();
+    let hold = rt.run(&mut slow, &mut slow_model, &mut tools, |_| true);
+    let quick = rt.run(&mut fast, &mut fast_model, &mut tools2, |_| true);
+    let check = async {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let free = rt.available();
+        assert_eq!(
+            (free.agents, free.execution, free.models, free.tools),
+            (0, 1, 0, 1)
+        );
+        assert_eq!(
+            rt.run(
+                &mut extra,
+                &mut Answer(1),
+                &mut FixtureTools::default(),
+                |_| true
+            )
+            .await,
+            Err(Admission::Busy)
+        );
+        assert_eq!(extra.model_calls(), 0);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(rt.available().agents, 1);
+        rt.run(
+            &mut extra,
+            &mut Answer(1),
+            &mut FixtureTools::default(),
+            |_| true,
+        )
+        .await
+        .unwrap();
+    };
+    let (x, y, _) = tokio::join!(hold, quick, check);
+    x.unwrap();
+    y.unwrap();
+    for agent in [slow, fast, extra] {
+        assert_eq!(agent.state(), &State::Completed("ok".into()));
+    }
+    assert_eq!(rt.available(), initial);
+}
+use spore::config::Fixture;
+use spore::tool::{ToolCall, ToolResult, ToolSpec, Tools};
+
+struct SlowTools(FixtureTools);
+impl Tools for SlowTools {
+    fn definitions(&self) -> &[ToolSpec] {
+        self.0.definitions()
+    }
+    async fn invoke(&self, call: &ToolCall) -> ToolResult {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        self.0.invoke(call).await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn tool_wait_does_not_reserve_a_model_or_execution_slot() {
+    let rt = Runtime::new(2, 1, 1, 1).unwrap();
+    let initial = rt.available();
+    let f = Fixture::read(&include_bytes!("fixtures/sum_once.json")[..]).unwrap();
+    let allowed = FixtureTools::default();
+    let mut slow = SlowTools(FixtureTools::default());
+    let mut model = f.model(&allowed);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut agent = Agent::new(&f.task, 2, deadline);
+    let hold = rt.run(&mut agent, &mut model, &mut slow, |s| s == "42");
+    let check = async {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let free = rt.available();
+        assert_eq!((free.tools, free.execution, free.models), (0, 1, 1));
+        let task = Task {
+            id: "b".into(),
+            goal: "直接回答".into(),
+        };
+        let mut quick = Agent::new(&task, 1, deadline);
+        rt.run(
+            &mut quick,
+            &mut Answer(1),
+            &mut FixtureTools::default(),
+            |_| true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(quick.state(), &State::Completed("ok".into()));
+        assert_eq!(rt.available().tools, 0);
+    };
+    let (result, ()) = tokio::join!(hold, check);
+    result.unwrap();
+    assert_eq!(agent.state(), &State::Completed("42".into()));
+    assert_eq!(rt.available(), initial);
+}

@@ -1,7 +1,10 @@
 use std::time::{Duration, Instant};
 
 use super::{Agent, State, StopReason, context};
+use crate::kernel::scheduler::Scheduler;
 use crate::llm::{Model, ModelError, Request, Turn};
+use crate::resource::budget::Budget;
+use crate::task::manager::Phase;
 use crate::tool::Tools;
 
 impl Agent<'_> {
@@ -25,6 +28,26 @@ impl Agent<'_> {
         validate: impl Fn(&str) -> bool,
         cancel: impl Future<Output = ()>,
     ) {
+        self.run_with(
+            model,
+            tools,
+            now,
+            validate,
+            cancel,
+            &Budget::new(1, 1, 1, 4),
+        )
+        .await;
+    }
+
+    pub(crate) async fn run_with(
+        &mut self,
+        model: &mut impl Model,
+        tools: &mut impl Tools,
+        now: impl FnMut() -> Instant,
+        validate: impl Fn(&str) -> bool,
+        cancel: impl Future<Output = ()>,
+        budget: &Budget,
+    ) {
         if self.state != State::Ready {
             return;
         }
@@ -33,7 +56,7 @@ impl Agent<'_> {
             biased;
             _ = cancel => self.state = State::Stopped(StopReason::Cancelled),
             _ = tokio::time::sleep_until(deadline) => self.state = State::Stopped(StopReason::Deadline),
-            _ = self.drive(model, tools, now, validate) => {}
+            _ = self.drive(model, tools, now, validate, budget) => {}
         }
     }
 
@@ -44,7 +67,9 @@ impl Agent<'_> {
         tools: &mut impl Tools,
         mut now: impl FnMut() -> Instant,
         validate: impl Fn(&str) -> bool,
+        budget: &Budget,
     ) {
+        let mut scheduler = Scheduler::start(budget).await;
         while self.state == State::Ready {
             if self.model_calls >= self.max_rounds {
                 self.state = State::Stopped(StopReason::RoundLimit);
@@ -66,10 +91,15 @@ impl Agent<'_> {
                 break;
             }
             self.state = State::WaitingForModel;
-            self.model_calls += 1;
-            let reply = tokio::time::timeout(Duration::from_secs(30), model.respond(request))
-                .await
-                .unwrap_or(Err(ModelError::Timeout));
+            let reply = scheduler
+                .wait(Phase::WaitingModel, async {
+                    let _permit = budget.models.acquire().await.expect("运行时持有模型池");
+                    self.model_calls += 1;
+                    tokio::time::timeout(Duration::from_secs(30), model.respond(request))
+                        .await
+                        .unwrap_or(Err(ModelError::Timeout))
+                })
+                .await;
             self.state = match reply {
                 Err(error) => State::Stopped(StopReason::Model(error)),
                 Ok(Turn::Final { ref text }) if text.len() > context::OUTPUT_BYTES => {
@@ -98,18 +128,19 @@ impl Agent<'_> {
             };
 
             if let State::WaitingForTool(calls) = &self.state {
-                tokio::task::yield_now().await;
                 if now() >= self.deadline {
                     self.state = State::Stopped(StopReason::Deadline);
                     break;
                 }
-                let results = crate::tool::executor::batch(tools, calls).await;
+                let results = scheduler
+                    .wait(
+                        Phase::WaitingTools,
+                        crate::tool::executor::batch(tools, calls, &budget.tools),
+                    )
+                    .await;
                 if !self.complete_batch(self.model_calls, results) {
                     self.state = State::Stopped(StopReason::MismatchedResult);
                 }
-            }
-            if self.state == State::Ready {
-                tokio::task::yield_now().await;
             }
         }
     }
