@@ -14,9 +14,17 @@ mod sessions;
 
 // 仅监听系统分配的回环端口，每次响应后断开，方便逐轮检查请求。
 async fn receive(listener: &TcpListener) -> (TcpStream, Value, usize) {
+    receive_checked(listener, None).await
+}
+
+async fn receive_checked(
+    listener: &TcpListener,
+    expected: Option<&str>,
+) -> (TcpStream, Value, usize) {
     let (socket, _) = listener.accept().await.unwrap();
     let mut reader = BufReader::new(socket);
     let mut length = 0;
+    let mut authorized = false;
     loop {
         let mut line = String::new();
         assert!(reader.read_line(&mut line).await.unwrap() > 0);
@@ -26,7 +34,14 @@ async fn receive(listener: &TcpListener) -> (TcpStream, Value, usize) {
         if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
             length = n.trim().parse().unwrap();
         }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("authorization")
+        {
+            assert!(!authorized && Some(value.trim()) == expected);
+            authorized = true;
+        }
     }
+    assert_eq!(authorized, expected.is_some());
     let mut bytes = vec![0; length];
     reader.read_exact(&mut bytes).await.unwrap();
     (
@@ -56,6 +71,30 @@ async fn local() -> (TcpListener, OpenAi) {
     let url = format!("http://{}/", listener.local_addr().unwrap());
     let model = OpenAi::new(&url, "local").unwrap();
     (listener, model)
+}
+
+#[tokio::test]
+async fn bearer_is_explicit_and_never_part_of_the_payload() {
+    let (listener, model) = local().await;
+    for key in ["", "  ", "bad key", "bad\nheader"] {
+        assert!(model.clone().with_api_key(key).is_err());
+    }
+    let mut model = model.with_api_key("test-only").unwrap();
+    model.set_output_limit(128);
+    let server = async {
+        let (socket, input, _) = receive_checked(&listener, Some("Bearer test-only")).await;
+        assert_eq!(input["max_tokens"], 128);
+        assert!(!input.to_string().contains("test-only"));
+        send(socket, 401, &json!({"error":"不可回显的响应"})).await;
+    };
+    let (result, ()) = tokio::join!(
+        model.respond(Request {
+            goal: "测试",
+            ..Default::default()
+        }),
+        server
+    );
+    assert_eq!(result, Err(ModelError::Unauthorized));
 }
 
 #[tokio::test]

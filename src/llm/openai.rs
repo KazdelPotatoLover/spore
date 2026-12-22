@@ -1,7 +1,11 @@
 //! 非流式聊天协议。端点由调用方显式提供，离线夹具不会创建客户端。
 use std::time::Duration;
 
-use reqwest::{Client, Url, redirect};
+use reqwest::{
+    Client, Url,
+    header::{AUTHORIZATION, HeaderValue},
+    redirect,
+};
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeSeq};
 use serde_json::{Value, json};
 
@@ -20,6 +24,7 @@ pub struct Usage {
 pub struct OpenAi {
     client: Client,
     url: Url,
+    authorization: Option<HeaderValue>,
     model: String,
     usage: Option<Usage>,
     retry_after: Option<Duration>,
@@ -37,11 +42,33 @@ impl OpenAi {
         Ok(Self {
             client,
             url,
+            authorization: None,
             model: model.into(),
             usage: None,
             retry_after: None,
             output_limit: None,
         })
+    }
+
+    /// 凭证只用于当前端点。明文 HTTP 仅允许本地回环夹具。
+    pub fn with_api_key(mut self, key: &str) -> Result<Self, ModelError> {
+        let local = self.url.scheme() == "http" && self.url.host_str() == Some("127.0.0.1");
+        if !(self.url.scheme() == "https" || local)
+            || !self.url.username().is_empty()
+            || self.url.password().is_some()
+            || self.url.query().is_some()
+            || self.url.fragment().is_some()
+            || self.model.trim().is_empty()
+            || key.is_empty()
+            || !key.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err(ModelError::InvalidRequest);
+        }
+        let mut header = HeaderValue::from_str(&format!("Bearer {key}"))
+            .map_err(|_| ModelError::InvalidRequest)?;
+        header.set_sensitive(true);
+        self.authorization = Some(header);
+        Ok(self)
     }
 
     /// 最近一次请求的服务端用量，缺失时不推算为零。
@@ -204,7 +231,11 @@ impl Model for OpenAi {
     async fn respond(&mut self, request: Request<'_>) -> Result<Turn, ModelError> {
         self.usage = None;
         self.retry_after = None;
-        let outgoing = self.client.post(self.url.clone()).json(&Body {
+        let mut outgoing = self.client.post(self.url.clone());
+        if let Some(auth) = &self.authorization {
+            outgoing = outgoing.header(AUTHORIZATION, auth.clone());
+        }
+        let outgoing = outgoing.json(&Body {
             model: &self.model,
             stream: false,
             max_tokens: self.output_limit,
