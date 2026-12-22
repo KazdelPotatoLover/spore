@@ -7,6 +7,8 @@ pub struct Registry<'a> {
     root: PathBuf,
     allowed: &'a (dyn Fn(&str) -> bool + Sync),
     specs: Vec<ToolSpec>,
+    #[cfg(unix)]
+    scripts: std::collections::BTreeMap<&'static str, super::script::Script>,
 }
 
 impl<'a> Registry<'a> {
@@ -20,7 +22,34 @@ impl<'a> Registry<'a> {
             root,
             allowed,
             specs,
+            #[cfg(unix)]
+            scripts: Default::default(),
         })
+    }
+
+    /// 仅供宿主注册审核过的只读脚本，模型只能提供一个普通字符串参数。
+    #[cfg(unix)]
+    pub fn register(
+        &mut self,
+        name: &'static str,
+        script: super::script::Script,
+    ) -> Result<(), ToolError> {
+        if !(self.allowed)(name) {
+            return Err(ToolError::Denied);
+        }
+        if name.is_empty()
+            || self.specs.iter().any(|s| s.name == name)
+            || !script.interpreter.is_absolute()
+            || !script.path.is_absolute()
+            || script.timeout.is_zero()
+        {
+            return Err(ToolError::InvalidArguments);
+        }
+        self.scripts.insert(name, script);
+        self.specs.push(ToolSpec {name,description:"运行已注册的可信脚本",parameters:serde_json::json!({
+            "type":"object","properties":{"input":{"type":"string"}},"required":["input"],"additionalProperties":false
+        })});
+        Ok(())
     }
 
     async fn dispatch(
@@ -39,6 +68,14 @@ impl<'a> Registry<'a> {
             .as_object()
             .filter(|o| o.len() == 1)
             .ok_or(ToolError::InvalidArguments)?;
+        #[cfg(unix)]
+        if let Some(script) = self.scripts.get(call.name.as_str()) {
+            let input = args
+                .get("input")
+                .and_then(|v| v.as_str())
+                .ok_or(ToolError::InvalidArguments)?;
+            return script.run(&self.root, input, permit).await;
+        }
         let path = args
             .get("path")
             .and_then(|v| v.as_str())

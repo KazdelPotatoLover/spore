@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 pub mod executor;
 mod native;
 pub mod registry;
+#[cfg(unix)]
+pub mod script;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +32,10 @@ pub enum ToolError {
     OutputLimit,
     Denied,
     Io,
+    Dependency,
+    Timeout,
+    ProcessFailed,
+    CleanupPending,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
