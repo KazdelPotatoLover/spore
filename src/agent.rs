@@ -2,8 +2,10 @@ use std::time::Instant;
 
 use serde::Deserialize;
 
-use crate::llm::{Exchange, Model, ModelError, Request, Turn};
-use crate::tool::{ToolCall, ToolResult, Tools};
+use crate::llm::{Exchange, ModelError};
+use crate::tool::{ToolCall, ToolResult};
+
+mod executor;
 
 #[derive(Debug, Deserialize)]
 pub struct Task {
@@ -24,6 +26,7 @@ pub enum State {
 pub enum StopReason {
     RoundLimit,
     Deadline,
+    Cancelled,
     Model(ModelError),
     InvalidBatch,
     MismatchedResult,
@@ -90,65 +93,6 @@ impl<'a> Agent<'a> {
             .collect();
         self.state = State::Ready;
         true
-    }
-
-    /// 每次派发前读取注入的时钟，候选答案由调用方验收。
-    pub async fn run(
-        &mut self,
-        model: &mut impl Model,
-        tools: &mut impl Tools,
-        mut now: impl FnMut() -> Instant,
-        validate: impl Fn(&str) -> bool,
-    ) {
-        while self.state == State::Ready {
-            if self.model_calls >= self.max_rounds {
-                self.state = State::Stopped(StopReason::RoundLimit);
-                break;
-            }
-            if now() >= self.deadline {
-                self.state = State::Stopped(StopReason::Deadline);
-                break;
-            }
-
-            self.state = State::WaitingForModel;
-            self.model_calls += 1;
-            let reply = model
-                .respond(Request {
-                    goal: &self.task.goal,
-                    tools: tools.definitions(),
-                    previous: self.previous.as_ref(),
-                })
-                .await;
-            self.state = match reply {
-                Err(error) => State::Stopped(StopReason::Model(error)),
-                Ok(Turn::Final { text }) if validate(&text) => State::Completed(text),
-                Ok(Turn::Final { .. }) => State::Stopped(StopReason::RejectedAnswer),
-                Ok(Turn::ToolCalls { calls }) => {
-                    if calls.is_empty()
-                        || calls.len() > 8
-                        || calls.iter().enumerate().any(|(i, c)| {
-                            c.id.trim().is_empty()
-                                || calls[..i].iter().any(|prior| prior.id == c.id)
-                        })
-                    {
-                        State::Stopped(StopReason::InvalidBatch)
-                    } else {
-                        State::WaitingForTool(calls)
-                    }
-                }
-            };
-
-            if let State::WaitingForTool(calls) = &self.state {
-                if now() >= self.deadline {
-                    self.state = State::Stopped(StopReason::Deadline);
-                    break;
-                }
-                let results = crate::tool::executor::batch(tools, calls).await;
-                if !self.complete_batch(self.model_calls, results) {
-                    self.state = State::Stopped(StopReason::MismatchedResult);
-                }
-            }
-        }
     }
 }
 
