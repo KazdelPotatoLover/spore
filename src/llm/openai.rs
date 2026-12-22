@@ -1,4 +1,5 @@
-//! 非流式聊天协议。端点由调用方显式提供，离线夹具不会创建客户端。
+//! 根据显式端点选择 Chat Completions 或 Responses。离线夹具不会创建客户端。
+mod responses;
 use std::time::Duration;
 
 use reqwest::{
@@ -9,14 +10,16 @@ use reqwest::{
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeSeq};
 use serde_json::{Value, json};
 
-use super::{Model, ModelError, Request, Turn};
-use crate::tool::{ToolCall, ToolSpec};
+use super::{Exchange, Model, ModelError, Request, Turn};
+use crate::tool::{ToolCall, ToolResult, ToolSpec};
 
 const RESPONSE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct Usage {
+    #[serde(alias = "input_tokens")]
     pub prompt_tokens: u64,
+    #[serde(alias = "output_tokens")]
     pub completion_tokens: u64,
 }
 
@@ -113,18 +116,31 @@ enum Message<'a> {
     },
 }
 
+fn rounds<'a>(
+    request: &Request<'a>,
+) -> impl Iterator<Item = (Option<&'a str>, &'a [Exchange], Option<&'a str>)> {
+    let earlier = request
+        .history
+        .iter()
+        .map(|r| (r.assistant.as_deref(), r.exchanges.as_ref(), r.feedback));
+    let latest = (request.assistant, request.previous, request.feedback);
+    earlier.chain([latest])
+}
+
+fn result_content(result: &ToolResult) -> String {
+    match &result.outcome {
+        Ok(v) => v.to_string(),
+        Err(error) => json!({"error":error}).to_string(),
+    }
+}
+
 /// 逐条写入 reqwest 的发送缓冲；仅当前批次需要转换协议中的 JSON 字符串。
 fn messages<S: Serializer>(request: &Request<'_>, serializer: S) -> Result<S::Ok, S::Error> {
     let mut seq = serializer.serialize_seq(None)?;
     seq.serialize_element(&Message::User {
         content: request.goal,
     })?;
-    let earlier = request
-        .history
-        .iter()
-        .map(|r| (r.assistant.as_deref(), r.exchanges.as_ref(), r.feedback));
-    let latest = (request.assistant, request.previous, request.feedback);
-    for (content, exchanges, feedback) in earlier.chain([latest]) {
+    for (content, exchanges, feedback) in rounds(request) {
         if content.is_some() || !exchanges.is_empty() {
             let tool_calls = exchanges
                 .iter()
@@ -142,13 +158,9 @@ fn messages<S: Serializer>(request: &Request<'_>, serializer: S) -> Result<S::Ok
         }
         for exchange in exchanges {
             let result = &exchange.result;
-            let content = match &result.outcome {
-                Ok(v) => v.to_string(),
-                Err(error) => json!({"error":error}).to_string(),
-            };
             seq.serialize_element(&Message::Tool {
                 tool_call_id: &result.call_id,
-                content,
+                content: result_content(result),
             })?;
         }
         if let Some(content) = feedback {
@@ -235,20 +247,29 @@ impl Model for OpenAi {
         if let Some(auth) = &self.authorization {
             outgoing = outgoing.header(AUTHORIZATION, auth.clone());
         }
-        let outgoing = outgoing.json(&Body {
-            model: &self.model,
-            stream: false,
-            max_tokens: self.output_limit,
-            messages: request,
-            tools: request
-                .tools
-                .iter()
-                .map(|function| Definition {
-                    r#type: "function",
-                    function,
-                })
-                .collect(),
-        });
+        let responses = self
+            .url
+            .path()
+            .trim_end_matches('/')
+            .ends_with("/responses");
+        let outgoing = if responses {
+            responses::post(outgoing, self, request)
+        } else {
+            outgoing.json(&Body {
+                model: &self.model,
+                stream: false,
+                max_tokens: self.output_limit,
+                messages: request,
+                tools: request
+                    .tools
+                    .iter()
+                    .map(|function| Definition {
+                        r#type: "function",
+                        function,
+                    })
+                    .collect(),
+            })
+        };
         let response = outgoing.send().await?;
         self.retry_after = response
             .headers()
@@ -269,6 +290,11 @@ impl Model for OpenAi {
                 return Err(ModelError::TooLarge);
             }
             bytes.extend_from_slice(&chunk);
+        }
+        if responses {
+            let (turn, usage) = responses::parse(&bytes).ok_or(ModelError::Protocol)?;
+            self.usage = usage;
+            return Ok(turn);
         }
         let Reply {
             choices: [choice],
