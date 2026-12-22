@@ -96,3 +96,30 @@ async fn no_spare_agent_means_no_child_or_debit() {
     assert_eq!(book.available(), 7000);
     drop(occupied);
 }
+use spore::agent::delegation::Status;
+
+#[test]
+fn settlement_is_once_only_and_unknown_usage_stays_reserved() {
+    let rt = Runtime::new(4, 1, 1, 1).unwrap();
+    let mut book = Book::new("a", limits()).unwrap();
+    let (id, job) = book.reserve(&rt, "a", 1, &spawn("s1", 3000)).unwrap();
+    assert!(book.subscribe("another", &id).is_err());
+    assert!(book.cancel("another", &id).is_err());
+    let mut job = job.unwrap();
+    book.cancel("a", &id).unwrap();
+    assert!(*job.cancel.borrow_and_update());
+    assert_eq!(book.available(), 4000);
+    assert!(book.settle(&id, Status::Cancelled, 1200, 0));
+    assert!(!book.settle(&id, Status::Completed("迟到".into()), 0, 0));
+    assert_eq!(book.available(), 5800);
+    assert_eq!(book.spent(), 3200);
+    assert_eq!(
+        *book.subscribe("a", &id).unwrap().borrow(),
+        Status::Cancelled
+    );
+    let (id, _job) = book.reserve(&rt, "a", 2, &spawn("s2", 800)).unwrap();
+    assert!(book.settle(&id, Status::Failed, 100, 200));
+    assert_eq!((book.available(), book.reserved()), (5500, 200));
+    book.close();
+    assert!(book.reserve(&rt, "a", 3, &spawn("s3", 100)).is_err());
+}

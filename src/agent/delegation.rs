@@ -100,6 +100,29 @@ impl Book {
         self.children.iter().map(|child| child.reserved).sum()
     }
 
+    pub fn spent(&self) -> u64 {
+        self.limits.spent
+    }
+
+    /// 只有持有执行结果的运行时能结算，取消请求本身不会返还额度。
+    pub fn settle(&mut self, id: &str, status: Status, spent: u64, unknown: u64) -> bool {
+        let Some(child) = self.children.iter_mut().find(|c| c.id == id) else {
+            return false;
+        };
+        if status == Status::Running
+            || *child.status.borrow() != Status::Running
+            || spent > child.reserved
+            || unknown > child.reserved - spent
+        {
+            return false;
+        }
+        self.available += child.reserved - spent - unknown;
+        self.limits.spent += spent;
+        child.reserved = unknown;
+        child.status.send_replace(status);
+        true
+    }
+
     /// 同轮同调用只返回原 ID。内核填充的调用者必须是本账本的根执行者。
     pub fn reserve(
         &mut self,
