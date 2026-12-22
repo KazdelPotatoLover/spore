@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::{path::Path, time::Duration};
 
 pub struct Store {
-    pub(super) db: Connection,
+    pub(crate) db: Connection,
     path: PathBuf,
     wal_limit: u64,
     reserve: u64,
@@ -44,10 +44,16 @@ impl Store {
         db.busy_timeout(Duration::from_millis(500))?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=256; PRAGMA journal_size_limit=4194304;")?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        match tx.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? {
-            0 => tx.execute_batch(include_str!("../../migrations/001_core.sql"))?,
-            1 => {}
-            _ => return Err(rusqlite::Error::InvalidQuery),
+        let migrations = [
+            include_str!("../../migrations/001_core.sql"),
+            include_str!("../../migrations/002_leases.sql"),
+        ];
+        let version = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? as usize;
+        for sql in migrations
+            .get(version..)
+            .ok_or(rusqlite::Error::InvalidQuery)?
+        {
+            tx.execute_batch(sql)?;
         }
         tx.commit()?;
         let mut store = Self {
@@ -89,7 +95,7 @@ impl Store {
             })
     }
 
-    pub(super) fn before_write(&self) -> Result<()> {
+    pub(crate) fn before_write(&self) -> Result<()> {
         let mut wal = self.path.as_os_str().to_os_string();
         wal.push("-wal");
         match std::fs::metadata(wal) {

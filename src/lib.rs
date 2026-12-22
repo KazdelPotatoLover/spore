@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod competition;
 pub mod config;
+pub mod environment;
 pub mod error;
 pub mod kernel;
 pub mod llm;
