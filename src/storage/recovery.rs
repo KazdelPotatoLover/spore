@@ -26,7 +26,7 @@ impl Store {
             )?;
         }
         tx.execute(
-            "UPDATE operations SET state='unknown' WHERE run_id=? AND state='dispatched'",
+            "UPDATE operations SET state='unknown' WHERE run_id=? AND state='dispatched' AND kind!='spawn'",
             [run],
         )?;
         tx.commit()?;
@@ -48,6 +48,9 @@ impl Store {
 
     /// 只有第一次持久化派发标记成功才可发送。
     pub fn claim(&mut self, run: &str, kind: &str, key: &str, now: i64) -> Result<bool> {
+        if kind == "spawn" {
+            return Ok(false);
+        }
         self.before_write()?;
         Ok(self.db.execute(
             "UPDATE operations SET state='dispatched'
@@ -57,6 +60,37 @@ impl Store {
                 AND state NOT IN ('completed','cancelled','failed'))",
             params![run, kind, key, now],
         )? == 1)
+    }
+
+    /// 本地委派的键是运行时分配的子任务 ID。建任务和消费意图不可分割。
+    pub fn start_child(&mut self, run: &str, child: &str, now: i64) -> Result<bool> {
+        self.before_write()?;
+        let tx = self.db.transaction()?;
+        let n = tx.execute(
+            "INSERT INTO tasks(run_id,id,parent_id)
+            SELECT r.id,o.business_key,p.id FROM operations o JOIN runs r ON r.id=o.run_id
+            JOIN tasks p ON p.run_id=r.id AND p.id=o.task_id
+            WHERE r.id=? AND o.kind='spawn' AND o.business_key=? AND o.state='prepared'
+                AND r.state='running' AND r.deadline_ms>? AND p.parent_id IS NULL
+                AND p.state NOT IN ('completed','cancelled','failed')",
+            params![run, child, now],
+        )?;
+        if n == 0 {
+            return Ok(false);
+        }
+        tx.execute("UPDATE operations SET state='dispatched' WHERE run_id=? AND kind='spawn' AND business_key=?",[run,child])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn children(&self, run: &str, parent: &str) -> Result<Vec<String>> {
+        self.db
+            .prepare(
+                "SELECT t.id FROM tasks t JOIN runs r ON r.id=t.run_id
+            WHERE r.id=? AND r.state='running' AND t.parent_id=? AND t.state='ready' ORDER BY t.id",
+            )?
+            .query_map([run, parent], |r| r.get(0))?
+            .collect()
     }
 
     /// Some 为平台确认的实际消耗；None 仅用于明确拒绝，未知不调用。
@@ -86,6 +120,14 @@ impl Store {
         let Some((reserved, task)) = row else {
             return Ok(false);
         };
+        if kind == "spawn" {
+            let terminal = if cost.is_some() {
+                "completed"
+            } else {
+                "failed"
+            };
+            tx.execute("UPDATE tasks SET state=?,revision=revision+1 WHERE run_id=? AND id=? AND parent_id=?",[terminal,run,key,&task])?;
+        }
         let cost = cost.unwrap_or_default();
         if !(0..=reserved).contains(&cost) {
             return Err(rusqlite::Error::InvalidQuery);

@@ -68,3 +68,30 @@ fn expired_run_is_reconciliation_only_and_exclusively_owned() {
     assert!(db.resolve("r", "submit", "1", "late", None).unwrap());
     assert_eq!(db.balance("r").unwrap(), (20, 0, 0));
 }
+#[test]
+fn child_identity_and_reservation_survive_repeated_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("run.db");
+    let mut db = Store::open(&path).unwrap();
+    db.start("r", 100, 20, &["q"]).unwrap();
+    let spawn = Intent {
+        key: "q/1",
+        ..action("spawn")
+    };
+    db.prepare(spawn).unwrap();
+    assert!(!db.claim("r", "spawn", "q/1", 1).unwrap());
+    assert!(db.start_child("r", "q/1", 1).unwrap());
+    drop(db);
+    for _ in 0..2 {
+        let mut db = Store::open(&path).unwrap();
+        assert!(db.recover("r", 2).unwrap().is_empty());
+        assert_eq!(db.children("r", "q").unwrap(), ["q/1"]);
+        assert_eq!(db.prepare(spawn).unwrap(), Disposition::Existing);
+        assert!(!db.start_child("r", "q/1", 2).unwrap());
+        assert_eq!(db.balance("r").unwrap(), (20, 5, 0));
+    }
+    let mut db = Store::open(&path).unwrap();
+    assert!(db.resolve("r", "spawn", "q/1", "done", Some(2)).unwrap());
+    assert!(db.children("r", "q").unwrap().is_empty());
+    assert_eq!(db.balance("r").unwrap(), (20, 0, 2));
+}
