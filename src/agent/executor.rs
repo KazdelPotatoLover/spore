@@ -75,6 +75,7 @@ impl Agent<'_> {
         budget: &Budget,
     ) {
         let mut scheduler = Scheduler::start(budget).await;
+        let mut force_compact = false;
         while self.state == State::Ready {
             if self.model_calls >= self.max_rounds {
                 self.state = State::Stopped(StopReason::RoundLimit);
@@ -85,15 +86,25 @@ impl Agent<'_> {
                 break;
             }
 
-            let request = Request {
+            let mut request = Request {
                 feedback: self.feedback,
                 goal: &self.task.goal,
                 tools: tools.definitions(),
                 previous: self.previous.as_ref(),
             };
-            if !context::fits(&request, context::INPUT_BYTES) {
-                self.state = State::Stopped(StopReason::InputLimit);
-                break;
+            let compacted = force_compact || !context::fits(&request, self.input_limit);
+            let view;
+            if compacted {
+                let Some(smaller) = context::compact(&self.previous, self.summarize) else {
+                    self.state = State::Stopped(StopReason::InputLimit);
+                    break;
+                };
+                view = smaller;
+                request.previous = &view;
+                if !context::fits(&request, self.input_limit) {
+                    self.state = State::Stopped(StopReason::InputLimit);
+                    break;
+                }
             }
             self.state = State::WaitingForModel;
             let reply = scheduler
@@ -108,7 +119,13 @@ impl Agent<'_> {
                     ),
                 )
                 .await;
+            force_compact = false;
             self.state = match reply {
+                Err(crate::llm::ModelError::ContextLimit) if !compacted => {
+                    force_compact = true;
+                    State::Ready
+                }
+                Err(crate::llm::ModelError::ContextLimit) => State::Stopped(StopReason::InputLimit),
                 Err(error) => State::Stopped(StopReason::Model(error)),
                 Ok(Turn::Final { ref text }) if text.len() > context::OUTPUT_BYTES => {
                     State::Stopped(StopReason::OutputLimit)

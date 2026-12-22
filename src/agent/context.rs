@@ -44,3 +44,24 @@ fn result_limit_keeps_the_id_and_counts_encoded_bytes() {
     assert_eq!(result.call_id, "c");
     assert_eq!(result.outcome, Err(ToolError::OutputLimit));
 }
+/// 原始结果保留在任务中，只改发往模型的视图，永远成对传递调用与结果。
+pub(super) fn compact(
+    previous: &[crate::llm::Exchange],
+    summarize: fn(&serde_json::Value) -> Option<String>,
+) -> Option<Vec<crate::llm::Exchange>> {
+    let mut view = previous.to_vec();
+    let mut changed = false;
+    for pair in &mut view {
+        if let Ok(value) = &mut pair.result.outcome
+            && !fits(value, 512)
+        {
+            let bytes = value.to_string();
+            let preview = summarize(value)
+                .filter(|s| !s.is_empty() && s.len() <= 256)
+                .unwrap_or_else(|| bytes[..bytes.floor_char_boundary(128)].to_owned());
+            *value = serde_json::json!({"preview":preview,"bytes":bytes.len(),"truncated":true});
+            changed = true;
+        }
+    }
+    changed.then_some(view)
+}

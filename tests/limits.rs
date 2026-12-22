@@ -128,3 +128,65 @@ async fn invalid_batch_is_rejected_before_any_tool_runs() {
         assert_eq!(tools.executions(), 0);
     }
 }
+struct Large;
+impl Tools for Large {
+    fn definitions(&self) -> &[spore::tool::ToolSpec] {
+        &[]
+    }
+    async fn invoke(&self, call: &ToolCall) -> spore::tool::ToolResult {
+        spore::tool::ToolResult {
+            call_id: call.id.clone(),
+            outcome: Ok(json!("原始资料".repeat(500))),
+        }
+    }
+}
+
+struct Window(bool);
+impl Model for Window {
+    async fn respond(&mut self, r: Request<'_>) -> Result<Turn, ModelError> {
+        assert_eq!(r.goal, "直接回答");
+        if r.previous.is_empty() {
+            return Ok(Turn::ToolCalls {
+                calls: vec![ToolCall {
+                    id: "id".into(),
+                    name: "data".into(),
+                    arguments: json!({}),
+                }],
+            });
+        }
+        let e = &r.previous[0];
+        assert_eq!(e.call.id, e.result.call_id);
+        if self.0 {
+            return Err(ModelError::ContextLimit);
+        }
+        assert_eq!(e.result.outcome.as_ref().unwrap()["truncated"], true);
+        Ok(Turn::Final { text: "ok".into() })
+    }
+}
+
+#[tokio::test]
+async fn summary_failure_falls_back_and_provider_refusal_is_bounded() {
+    let task = task();
+    for provider in [false, true] {
+        let mut agent = Agent::new(&task, 9, Instant::now() + Duration::from_secs(2));
+        agent.context_window(if provider { 64000 } else { 1024 }, |_| None);
+        agent
+            .run(&mut Window(provider), &mut Large, Instant::now, |_| true)
+            .await;
+        let expected = if provider {
+            State::Stopped(StopReason::InputLimit)
+        } else {
+            State::Completed("ok".into())
+        };
+        assert_eq!(agent.state(), &expected);
+        assert_eq!(agent.model_calls(), if provider { 3 } else { 2 });
+        assert!(
+            agent.previous()[0]
+                .result
+                .outcome
+                .as_ref()
+                .unwrap()
+                .is_string()
+        );
+    }
+}

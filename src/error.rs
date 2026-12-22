@@ -6,6 +6,7 @@ pub enum ModelError {
     ScriptExhausted,
     Protocol,
     TooLarge,
+    ContextLimit,
     Timeout,
     Transport,
     Unauthorized,
@@ -22,6 +23,7 @@ impl From<reqwest::Error> for ModelError {
         }
         match err.status().map(|s| s.as_u16()) {
             Some(401 | 403) => Self::Unauthorized,
+            Some(413) => Self::ContextLimit,
             Some(429) => Self::RateLimited,
             Some(500..=599) => Self::Unavailable,
             Some(_) => Self::Rejected,

@@ -44,6 +44,8 @@ pub struct Agent<'a> {
     task: &'a Task,
     state: State,
     previous: Vec<Exchange>,
+    input_limit: usize,
+    summarize: fn(&serde_json::Value) -> Option<String>,
     repeats: u8,
     feedback: Option<&'static str>,
     model_calls: usize,
@@ -57,6 +59,8 @@ impl<'a> Agent<'a> {
             task,
             state: State::Ready,
             previous: Vec::new(),
+            input_limit: context::INPUT_BYTES,
+            summarize: |_| None,
             repeats: 0,
             feedback: None,
             model_calls: 0,
@@ -67,6 +71,16 @@ impl<'a> Agent<'a> {
 
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    /// 以内部编码字节限制当前题。摘要函数只处理本地数据，不从这里递归发模型请求。
+    pub fn context_window(
+        &mut self,
+        bytes: usize,
+        summarize: fn(&serde_json::Value) -> Option<String>,
+    ) {
+        self.input_limit = bytes.min(context::INPUT_BYTES);
+        self.summarize = summarize;
     }
 
     pub fn previous(&self) -> &[Exchange] {
