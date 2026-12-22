@@ -3,5 +3,7 @@
 pub mod agent;
 pub mod config;
 pub mod error;
+pub mod kernel;
 pub mod llm;
+pub mod task;
 pub mod tool;

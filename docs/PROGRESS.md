@@ -1,5 +1,9 @@
 # Spore 开发进度
 
+## 2026-12-22 · P2 事件驱动执行
+
+- P2.1 通过，基线 `38630b8`。ADR-001，K01、K02：`src/kernel/{event,mailbox}.rs` 只传定长操作标识与信号，普通容量按条数和字节折算取小值，另为完成、取消各保留一个位置。`src/task/manager.rs` 按代次、操作号和等待状态接受一次匹配信号。`cargo test --locked --offline --test scheduler` 验证过载和乱序，不依赖历史事件集合。§15.4 及 21 项回归通过。下一项 P2.2：接入执行和独立服务额度。
+
 ## 2026-12-22 · P1.3 单 Agent 执行边界
 
 **P1 通过。** `src/agent/context.rs` 以内部 JSON 字节计输入（64 KiB），候选答案、工具调用批次和单个回填各限 8192 字节。相同参数和结果连续第 2 次提示改变策略，第 4 次停止，不以换 ID 视作进展。以上为本地运行上限，不是赛方额度。A01–A05、M01 由 `limits`、`parallel`、`single_agent`、`openai` 和单元测试覆盖。§15.4 全部通过，19 项测试；release 运行 `run --fixture tests/fixtures/sum_once.json` 得到 `42`，`state=completed model_calls=2 tool_calls=1 reason=accepted`。下一项 P2.1：有界邮箱和单写入者的事件去重。
