@@ -1,0 +1,11 @@
+{
+  "case": "sum_once",
+  "task": {"id": "q-sum", "goal": "使用给定工具计算 17 加 25，只输出整数。"},
+  "model_turns": [
+    {"kind": "tool_calls", "calls": [
+      {"id": "call-1", "name": "fixture_sum", "arguments": {"a": 17, "b": 25}}
+    ]},
+    {"kind": "final", "text": "42"}
+  ],
+  "expected": {"tool_result": 42, "answer": "42", "model_calls": 2, "tool_calls": 1}
+}
