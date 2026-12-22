@@ -1,5 +1,7 @@
 # spore
 
+**接手开发**：先读[50 路连续会话计划与验收标准](docs/decisions/0009-session-baseline.md)，再看[当前断点](docs/PROGRESS.md)。50 路指模型请求同时在途，已用[本地 HTTP 夹具验证](docs/RESOURCES.md)；以下命令只演示离线运行。
+
 ## 离线单题
 
 在仓库根目录执行：
