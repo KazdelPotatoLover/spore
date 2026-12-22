@@ -62,6 +62,7 @@ impl Agent<'_> {
                 if result.is_err() { self.state = State::Stopped(StopReason::WorkerFailed); }
             }
         }
+        self.history = Vec::new();
         tools.finish().await;
     }
 
@@ -75,7 +76,7 @@ impl Agent<'_> {
         budget: &Budget,
     ) {
         let mut scheduler = Scheduler::start(budget).await;
-        let mut force_compact = false;
+        let mut retry_limit = None;
         while self.state == State::Ready {
             if self.model_calls >= self.max_rounds {
                 self.state = State::Stopped(StopReason::RoundLimit);
@@ -86,35 +87,25 @@ impl Agent<'_> {
                 break;
             }
 
-            let mut request = Request {
-                history: &self.history,
+            let request = Request {
+                history: &[],
                 assistant: self.latest.assistant.as_deref(),
                 feedback: self.latest.feedback,
                 goal: &self.task.goal,
                 tools: tools.definitions(),
                 previous: &self.latest.exchanges,
             };
-            while !request.history.is_empty()
-                && (force_compact || !context::fits(&request, self.input_limit))
-            {
-                request.history = &request.history[1..];
-                force_compact = false;
-            }
-            let removed = self.history.len() - request.history.len();
-            let compacted = force_compact || !context::fits(&request, self.input_limit);
-            let view;
-            if compacted {
-                let Some(smaller) = context::compact(request.previous, self.summarize) else {
-                    self.state = State::Stopped(StopReason::InputLimit);
-                    break;
-                };
-                view = smaller;
-                request.previous = &view;
-                if !context::fits(&request, self.input_limit) {
-                    self.state = State::Stopped(StopReason::InputLimit);
-                    break;
-                }
-            }
+            let mut view = Vec::new();
+            let Some((request, bytes)) = context::prepare(
+                request,
+                &mut self.history,
+                &mut view,
+                retry_limit.unwrap_or(self.input_limit),
+                self.summarize,
+            ) else {
+                self.state = State::Stopped(StopReason::InputLimit);
+                break;
+            };
             self.state = State::WaitingForModel;
             let reply = scheduler
                 .wait(
@@ -128,12 +119,12 @@ impl Agent<'_> {
                     ),
                 )
                 .await;
-            self.history.drain(..removed);
-            force_compact = false;
+            drop(view);
+            let retried = retry_limit.take().is_some();
             let mut assistant = None;
             self.state = match reply {
-                Err(crate::llm::ModelError::ContextLimit) if !compacted && removed == 0 => {
-                    force_compact = true;
+                Err(crate::llm::ModelError::ContextLimit) if !retried => {
+                    retry_limit = Some(bytes - 1);
                     State::Ready
                 }
                 Err(crate::llm::ModelError::ContextLimit) => State::Stopped(StopReason::InputLimit),

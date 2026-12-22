@@ -148,6 +148,86 @@ impl Tools for Large {
 }
 
 struct Window(bool);
+
+struct Evidence {
+    limit: usize,
+    batches: usize,
+    refused: Option<usize>,
+}
+
+impl Model for Evidence {
+    async fn respond(&mut self, r: Request<'_>) -> Result<Turn, ModelError> {
+        let bytes = serde_json::to_vec(&r).unwrap().len();
+        assert!(bytes <= self.limit);
+        if self.batches > 0 {
+            let latest = &r.previous[0];
+            assert_eq!(latest.call.arguments["n"], self.batches);
+            assert!(latest.result.outcome.as_ref().unwrap().is_string());
+        }
+        if self.refused.is_none() {
+            assert_eq!(r.history.len(), self.batches.saturating_sub(1));
+        }
+        if self.batches < 16 {
+            self.batches += 1;
+            return Ok(Turn::ToolCalls {
+                text: Some(format!("第 {} 份资料", self.batches)),
+                calls: vec![ToolCall {
+                    id: "read".into(),
+                    name: "data".into(),
+                    arguments: json!({"n":self.batches}),
+                }],
+            });
+        }
+        let first = &r.history[0];
+        assert_eq!(first.assistant.as_deref(), Some("第 1 份资料"));
+        let fact = first.exchanges[0].result.outcome.as_ref().unwrap();
+        if let Some(original) = self.refused {
+            assert!(bytes < original);
+            assert_eq!(
+                r.history.last().unwrap().exchanges[0].call.arguments["n"],
+                15
+            );
+        } else if self.limit < 64 * 1024 {
+            assert_eq!(fact["bytes"], 6002);
+            self.refused = Some(bytes);
+            return Err(ModelError::ContextLimit);
+        } else {
+            assert!(
+                r.history.iter().all(|t| t.exchanges[0]
+                    .result
+                    .outcome
+                    .as_ref()
+                    .unwrap()
+                    .is_string())
+            );
+        }
+        let text = if let Some(s) = fact.as_str() {
+            s.len().to_string()
+        } else {
+            fact["preview"].as_str().unwrap().into()
+        };
+        Ok(Turn::Final { text })
+    }
+}
+
+#[tokio::test]
+async fn long_session_compacts_only_on_pressure_and_retries_with_less() {
+    let task = task();
+    for (limit, requests) in [(12 * 1024, 18), (128 * 1024, 17)] {
+        let mut model = Evidence {
+            limit,
+            batches: 0,
+            refused: None,
+        };
+        let mut agent = Agent::new(&task, 20, Instant::now() + Duration::from_secs(5));
+        agent.context_window(limit, |v| Some(v.as_str()?.len().to_string()));
+        agent
+            .run(&mut model, &mut Large, Instant::now, |s| s == "6000")
+            .await;
+        assert_eq!(agent.state(), &State::Completed("6000".into()));
+        assert_eq!((model.batches, agent.model_calls()), (16, requests));
+    }
+}
 impl Model for Window {
     async fn respond(&mut self, r: Request<'_>) -> Result<Turn, ModelError> {
         assert_eq!(r.goal, "直接回答");

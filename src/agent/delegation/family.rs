@@ -277,9 +277,8 @@ impl<M: Model + Send> Model for Meter<M> {
     ) -> Result<crate::llm::Turn, crate::llm::ModelError> {
         use crate::llm::ModelError;
         // 内部序列化字节作为准入估算，实际结算只用服务回执。
-        let estimate = serde_json::to_vec(&input)
-            .map_err(|_| ModelError::InvalidRequest)?
-            .len() as u64;
+        let estimate =
+            crate::agent::context::encoded_len(&input).ok_or(ModelError::InvalidRequest)? as u64;
         if estimate >= self.remaining {
             return Err(ModelError::TooLarge);
         }

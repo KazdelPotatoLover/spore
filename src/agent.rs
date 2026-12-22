@@ -73,13 +73,14 @@ impl<'a> Agent<'a> {
         &self.state
     }
 
-    /// 以内部编码字节限制当前题。摘要函数只处理本地数据，不从这里递归发模型请求。
+    /// 内部 JSON 默认 64 KiB，确认服务窗口后可按题设置，最多 256 KiB；不预分配。
+    /// 摘要函数只处理本地数据，不从这里递归发模型请求。
     pub fn context_window(
         &mut self,
         bytes: usize,
         summarize: fn(&serde_json::Value) -> Option<String>,
     ) {
-        self.input_limit = bytes.min(context::INPUT_BYTES);
+        self.input_limit = bytes.min(context::MAX_INPUT_BYTES);
         self.summarize = summarize;
     }
 
