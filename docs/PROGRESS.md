@@ -2,6 +2,8 @@
 
 ## 2026-12-22 · P7 发布与资源验证
 
+**P7.1 通过。** Compose v2.40.3 / Engine 20.10.20，config --quiet 和 README 的容器命令通过。专用命名卷上首题暂停，销毁容器后恢复到 300 分，再次恢复报告相同。实测 UID 10001，能力集为空，内存限额 256 MiB、交换限额 0、进程上限 64、临时盘 16 MiB。单次读已完成报告（含观测 shell）cgroup memory.peak 4,665,344 字节，oom_kill=0；不是混合负载峰值。下一项 P7.2：真实等待的多 Agent 压测与故障报告。
+
 - P7.1 镜像，D01。Rust Alpine 远端清单查询超时，使用现有 Linux x86_64 工具链在构建机离线静态编译，运行镜像只复制程序与无密钥示例。静态 PIE 4,506,992 字节（file、stat、ldd）；Alpine 3.23.7 镜像 12,930,262 字节（docker image inspect .Size），docker save 经 gzip -n 为 5,889,922 字节。两个全新目录分别运行同一程序，宿主清空环境变量，容器 UID 10001、只读根、禁网，均输出 arithmetic-1 动态策略 300 分、28 ms、4 次假模型、1 次工具、1 题未交。未测 HTTPS 和其他架构。下一步：Compose 持久卷、限额及 README 命令。
 
 - P7.1 单文件，基线 `a54eb11`，ADR-001。WSL Ubuntu 26.04 x86_64、Rust 1.98.0，§15.4 Rust 检查和 66 项测试通过。`stat -c %s target/release/spore`：裁剪符号前 4,187,112 字节，后 3,461,648 字节。普通 GNU 构建仍动态依赖 glibc、libm 和 libgcc_s，未依赖系统 SQLite。空目录中仅复制二进制和 `examples/simulation.toml`，清空环境变量后首题暂停，另起进程恢复到 300 分，关库后数据库为 49,152 字节。下一步：在 Alpine 中验证可移植构建与持久卷。
