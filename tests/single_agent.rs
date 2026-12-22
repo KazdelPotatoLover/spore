@@ -31,7 +31,7 @@ async fn fake_requires_the_goal_allowed_tools_and_matching_exchange() {
     ] {
         assert_eq!(model.respond(bad).await, Err(ModelError::InvalidRequest));
     }
-    let Turn::ToolCalls { mut calls } = model.respond(first).await.unwrap() else {
+    let Turn::ToolCalls { mut calls, .. } = model.respond(first).await.unwrap() else {
         panic!("首轮应请求工具");
     };
     let call = calls.remove(0);
@@ -114,7 +114,7 @@ async fn sum_once_completes_and_ignores_late_completion() {
 async fn repeated_unknown_tool_stops_before_the_next_request() {
     let f = sum_once();
     let mut turn = f.model_turns[0].clone();
-    let Turn::ToolCalls { calls } = &mut turn else {
+    let Turn::ToolCalls { calls, .. } = &mut turn else {
         unreachable!()
     };
     calls[0].name = "not_registered".into();

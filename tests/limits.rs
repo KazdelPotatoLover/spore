@@ -83,6 +83,7 @@ impl Model for Repeat {
         assert_eq!(req.feedback.is_some(), self.0 >= 2);
         self.0 += 1;
         Ok(Turn::ToolCalls {
+            text: None,
             calls: vec![ToolCall {
                 id: self.0.to_string(),
                 name: "fixture_sum".into(),
@@ -116,8 +117,13 @@ async fn invalid_batch_is_rejected_before_any_tool_runs() {
         name: "fixture_sum".into(),
         arguments: json!({"a":1,"b":2}),
     };
-    for calls in [vec![], vec![call.clone(); 2], vec![call; 9]] {
-        let turns = [Turn::ToolCalls { calls }];
+    for (calls, text) in [
+        (vec![], None),
+        (vec![call.clone(); 2], None),
+        (vec![call.clone(); 9], None),
+        (vec![call], Some("x".repeat(8192))),
+    ] {
+        let turns = [Turn::ToolCalls { calls, text }];
         let mut model = FakeModel::new(&task.goal, allowed.definitions(), &turns, Ok(json!(3)));
         let mut agent = Agent::new(&task, 1, Instant::now() + Duration::from_secs(2));
         let mut tools = FixtureTools::default();
@@ -147,6 +153,7 @@ impl Model for Window {
         assert_eq!(r.goal, "直接回答");
         if r.previous.is_empty() {
             return Ok(Turn::ToolCalls {
+                text: None,
                 calls: vec![ToolCall {
                     id: "id".into(),
                     name: "data".into(),

@@ -120,19 +120,26 @@ struct Reply {
 #[derive(Deserialize)]
 struct Choice {
     finish_reason: String,
-    message: Value,
+    message: Assistant,
+}
+
+#[derive(Deserialize)]
+struct Assistant {
+    role: String,
+    content: Option<String>,
+    tool_calls: Option<Vec<Value>>,
 }
 
 impl Choice {
     fn turn(self) -> Option<Turn> {
         let msg = self.message;
-        if msg["role"] != "assistant" {
+        if msg.role != "assistant" {
             return None;
         }
         match self.finish_reason.as_str() {
             "tool_calls" => {
                 let mut calls = Vec::new();
-                for call in msg["tool_calls"].as_array()? {
+                for call in msg.tool_calls? {
                     if call["type"] != "function" {
                         return None;
                     }
@@ -148,11 +155,14 @@ impl Choice {
                     };
                     calls.push(call);
                 }
-                Some(Turn::ToolCalls { calls })
+                Some(Turn::ToolCalls {
+                    calls,
+                    text: msg.content,
+                })
             }
-            "stop" if msg["tool_calls"].is_null() => {
-                let text = msg["content"].as_str()?;
-                (!text.trim().is_empty()).then(|| Turn::Final { text: text.into() })
+            "stop" if msg.tool_calls.is_none() => {
+                let text = msg.content?;
+                (!text.trim().is_empty()).then_some(Turn::Final { text })
             }
             _ => None,
         }

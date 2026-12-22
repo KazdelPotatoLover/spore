@@ -10,8 +10,15 @@ pub mod openai;
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Turn {
-    ToolCalls { calls: Vec<ToolCall> },
-    Final { text: String },
+    ToolCalls {
+        calls: Vec<ToolCall>,
+        /// 仅保留公开的 assistant 正文，不把它当作候选答案。
+        #[serde(default)]
+        text: Option<String>,
+    },
+    Final {
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -97,8 +104,9 @@ impl Model for FakeModel<'_> {
             (None, []) => {}
             (Some(Turn::Final { text }), [])
                 if request.assistant == Some(text.as_str()) && request.feedback.is_some() => {}
-            (Some(Turn::ToolCalls { calls }), feedback)
-                if calls.len() == feedback.len()
+            (Some(Turn::ToolCalls { calls, text }), feedback)
+                if request.assistant == text.as_deref()
+                    && calls.len() == feedback.len()
                     && calls.iter().zip(feedback).all(|(original, e)| {
                         e.call == *original
                             && e.result.call_id == original.id

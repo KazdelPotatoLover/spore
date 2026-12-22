@@ -31,6 +31,7 @@ impl Model for Work<'_> {
         if self.index.is_multiple_of(2) {
             let Some(exchange) = req.previous.first() else {
                 return Ok(Turn::ToolCalls {
+                    text: None,
                     calls: vec![ToolCall {
                         id: "read".into(),
                         name: "read_text".into(),

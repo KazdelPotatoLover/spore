@@ -152,7 +152,10 @@ impl Model for Parent {
                 });
             }
         };
-        Ok(Turn::ToolCalls { calls: vec![call] })
+        Ok(Turn::ToolCalls {
+            calls: vec![call],
+            text: None,
+        })
     }
 }
 
@@ -163,6 +166,7 @@ impl Model for Child {
         assert!(r.tools.is_empty());
         if r.previous.is_empty() {
             return Ok(Turn::ToolCalls {
+                text: None,
                 calls: vec![spawn("invalid", 100)],
             });
         }

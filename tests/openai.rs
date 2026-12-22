@@ -76,6 +76,7 @@ async fn native_tool_round_trip() {
         let second = serve(&listener, 200, &json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"42"}}],"usage":{"prompt_tokens":12,"completion_tokens":3}})).await;
         let messages = &second["messages"];
         assert_eq!(messages[1]["role"], "assistant");
+        assert_eq!(messages[1]["content"], "不是最终答案");
         assert_eq!(messages[1]["tool_calls"][0], call);
         assert_eq!(
             messages[2],
@@ -159,6 +160,43 @@ async fn sixteen_batches_keep_the_first_clue_and_each_call_pair() {
         .unwrap();
     assert_eq!(agent.state(), &State::Completed("414".into()));
     assert_eq!((tools.executions(), agent.model_calls()), (16, 17));
+}
+
+#[tokio::test]
+async fn visible_notes_and_rejected_answers_stay_in_order() {
+    let f = Fixture::read(&include_bytes!("fixtures/sum_once.json")[..]).unwrap();
+    let (listener, mut model) = local().await;
+    let server = async {
+        let candidate = |text: &str| json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":text}}]});
+        serve(&listener, 200, &candidate("41")).await;
+        let call = json!({"id":"c","type":"function","function":{"name":"fixture_sum","arguments":json!({"a":17,"b":25}).to_string()}});
+        let second = serve(&listener,200,&json!({"choices":[{"finish_reason":"tool_calls","message":{
+            "role":"assistant","content":"重新核算","reasoning_content":"不属于公开消息","tool_calls":[call]}}]})).await;
+        let m = &second["messages"];
+        assert_eq!(m[1], json!({"role":"assistant","content":"41"}));
+        assert_eq!(m[2]["role"], "user");
+        assert!(m[2]["content"].as_str().unwrap().contains("未通过"));
+        let third = serve(&listener, 200, &candidate("40")).await;
+        let fourth = serve(&listener, 200, &candidate("42")).await;
+        let messages = fourth["messages"].as_array().unwrap();
+        assert_eq!(&messages[..3], m.as_array().unwrap());
+        assert_eq!(&messages[..5], third["messages"].as_array().unwrap());
+        assert_eq!(
+            messages[3],
+            json!({"role":"assistant","content":"重新核算","tool_calls":[call]})
+        );
+        assert_eq!(messages[4]["content"], "42");
+        assert_eq!(messages[5]["content"], "40");
+        assert_eq!(messages[6], m[2]);
+    };
+    let mut agent = Agent::new(&f.task, 4, Instant::now() + Duration::from_secs(5));
+    let mut tools = FixtureTools::default();
+    let run = agent.run(&mut model, &mut tools, Instant::now, |s| s == "42");
+    tokio::time::timeout(Duration::from_secs(6), async { tokio::join!(run, server) })
+        .await
+        .unwrap();
+    assert_eq!(agent.state(), &State::Completed("42".into()));
+    assert_eq!(tools.executions(), 1);
 }
 
 #[tokio::test]

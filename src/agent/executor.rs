@@ -130,6 +130,7 @@ impl Agent<'_> {
                 .await;
             self.history.drain(..removed);
             force_compact = false;
+            let mut assistant = None;
             self.state = match reply {
                 Err(crate::llm::ModelError::ContextLimit) if !compacted && removed == 0 => {
                     force_compact = true;
@@ -150,10 +151,12 @@ impl Agent<'_> {
                     State::Ready
                 }
                 Ok(Turn::Final { .. }) => State::Stopped(StopReason::RejectedAnswer),
-                Ok(Turn::ToolCalls { calls }) => {
+                Ok(Turn::ToolCalls { calls, text }) => {
+                    let remaining =
+                        context::OUTPUT_BYTES.saturating_sub(text.as_ref().map_or(0, String::len));
                     if calls.is_empty()
                         || calls.len() > 8
-                        || !context::fits(&calls, context::OUTPUT_BYTES)
+                        || !context::fits(&calls, remaining)
                         || calls.iter().enumerate().any(|(i, c)| {
                             c.id.trim().is_empty()
                                 || calls[..i].iter().any(|prior| prior.id == c.id)
@@ -161,6 +164,7 @@ impl Agent<'_> {
                     {
                         State::Stopped(StopReason::InvalidBatch)
                     } else {
+                        assistant = text.map(String::into_boxed_str);
                         State::WaitingForTool(calls)
                     }
                 }
@@ -180,6 +184,8 @@ impl Agent<'_> {
                     .await;
                 if !self.complete_batch(self.model_calls, results) {
                     self.state = State::Stopped(StopReason::MismatchedResult);
+                } else {
+                    self.latest.assistant = assistant;
                 }
             }
         }

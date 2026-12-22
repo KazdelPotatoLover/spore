@@ -22,6 +22,7 @@ impl Model for Batch {
                 arguments: json!({}),
             });
             return Ok(Turn::ToolCalls {
+                text: None,
                 calls: calls.into(),
             });
         }

@@ -122,6 +122,7 @@ impl Simulation {
                 14,
                 vec![
                     Turn::ToolCalls {
+                        text: None,
                         calls: vec![ToolCall {
                             id: "sum".into(),
                             name: "fixture_sum".into(),
