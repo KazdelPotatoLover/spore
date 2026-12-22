@@ -2,11 +2,11 @@
 use std::time::Duration;
 
 use reqwest::{Client, Url, redirect};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize, Serializer, ser::SerializeSeq};
 use serde_json::{Value, json};
 
-use super::{Exchange, Model, ModelError, Request, Turn};
-use crate::tool::ToolCall;
+use super::{Model, ModelError, Request, Turn};
+use crate::tool::{ToolCall, ToolSpec};
 
 const RESPONSE_BYTES: usize = 1024 * 1024;
 
@@ -50,65 +50,85 @@ impl OpenAi {
     }
 }
 
-fn append_round(
-    messages: &mut Vec<Value>,
-    text: Option<&str>,
-    exchanges: &[Exchange],
-    feedback: Option<&str>,
-) {
-    if !exchanges.is_empty() {
-        let calls: Vec<_> = exchanges.iter().map(|e| {
-            let call = &e.call;
-            json!({
-            "id":call.id, "type":"function", "function":{"name":call.name,"arguments":call.arguments.to_string()}
-            })
-        }).collect();
-        let mut message = json!({"role":"assistant", "tool_calls":calls});
-        if let Some(text) = text {
-            message["content"] = text.into();
-        }
-        messages.push(message);
-    } else if let Some(text) = text {
-        messages.push(json!({"role":"assistant","content":text}));
-    }
-    for exchange in exchanges {
-        let result = &exchange.result;
-        let content = match &result.outcome {
-            Ok(value) => value.to_string(),
-            Err(error) => json!({"error":format!("{error:?}")}).to_string(),
-        };
-        messages.push(json!({"role":"tool","tool_call_id":result.call_id,"content":content}));
-    }
-    if let Some(feedback) = feedback {
-        messages.push(json!({"role":"user", "content":feedback}));
-    }
+#[derive(Serialize)]
+struct Body<'a> {
+    model: &'a str,
+    stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u64>,
+    #[serde(serialize_with = "messages")]
+    messages: Request<'a>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<Definition<'a>>,
 }
 
-fn body(model: &str, request: Request<'_>) -> Value {
-    let mut messages = vec![json!({"role":"user", "content":request.goal})];
-    for round in request.history {
-        append_round(
-            &mut messages,
-            round.assistant.as_deref(),
-            &round.exchanges,
-            round.feedback,
-        );
+#[derive(Serialize)]
+struct Definition<'a> {
+    r#type: &'static str,
+    function: &'a ToolSpec,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "role", rename_all = "snake_case")]
+enum Message<'a> {
+    User {
+        content: &'a str,
+    },
+    Assistant {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        content: Option<&'a str>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        tool_calls: Vec<Value>,
+    },
+    Tool {
+        tool_call_id: &'a str,
+        content: String,
+    },
+}
+
+/// 逐条写入 reqwest 的发送缓冲；仅当前批次需要转换协议中的 JSON 字符串。
+fn messages<S: Serializer>(request: &Request<'_>, serializer: S) -> Result<S::Ok, S::Error> {
+    let mut seq = serializer.serialize_seq(None)?;
+    seq.serialize_element(&Message::User {
+        content: request.goal,
+    })?;
+    let earlier = request
+        .history
+        .iter()
+        .map(|r| (r.assistant.as_deref(), r.exchanges.as_ref(), r.feedback));
+    let latest = (request.assistant, request.previous, request.feedback);
+    for (content, exchanges, feedback) in earlier.chain([latest]) {
+        if content.is_some() || !exchanges.is_empty() {
+            let tool_calls = exchanges
+                .iter()
+                .map(|e| {
+                    let c = &e.call;
+                    json!({"id":c.id,"type":"function","function":{
+                        "name":c.name,"arguments":c.arguments.to_string()
+                    }})
+                })
+                .collect();
+            seq.serialize_element(&Message::Assistant {
+                content,
+                tool_calls,
+            })?;
+        }
+        for exchange in exchanges {
+            let result = &exchange.result;
+            let content = match &result.outcome {
+                Ok(v) => v.to_string(),
+                Err(error) => json!({"error":error}).to_string(),
+            };
+            seq.serialize_element(&Message::Tool {
+                tool_call_id: &result.call_id,
+                content,
+            })?;
+        }
+        if let Some(content) = feedback {
+            seq.serialize_element(&Message::User { content })?;
+        }
     }
-    append_round(
-        &mut messages,
-        request.assistant,
-        request.previous,
-        request.feedback,
-    );
-    let mut data = json!({"model":model, "messages":messages, "stream":false});
-    if !request.tools.is_empty() {
-        data["tools"] = request
-            .tools
-            .iter()
-            .map(|spec| json!({"type":"function","function":spec}))
-            .collect();
-    }
-    data
+    seq.end()
 }
 
 #[derive(Deserialize)]
@@ -184,16 +204,21 @@ impl Model for OpenAi {
     async fn respond(&mut self, request: Request<'_>) -> Result<Turn, ModelError> {
         self.usage = None;
         self.retry_after = None;
-        let mut data = body(&self.model, request);
-        if let Some(tokens) = self.output_limit {
-            data["max_tokens"] = tokens.into();
-        }
-        let response = self
-            .client
-            .post(self.url.clone())
-            .json(&data)
-            .send()
-            .await?;
+        let outgoing = self.client.post(self.url.clone()).json(&Body {
+            model: &self.model,
+            stream: false,
+            max_tokens: self.output_limit,
+            messages: request,
+            tools: request
+                .tools
+                .iter()
+                .map(|function| Definition {
+                    r#type: "function",
+                    function,
+                })
+                .collect(),
+        });
+        let response = outgoing.send().await?;
         self.retry_after = response
             .headers()
             .get(reqwest::header::RETRY_AFTER)
@@ -203,7 +228,11 @@ impl Model for OpenAi {
         if !response.status().is_success() {
             return Err(ModelError::Rejected);
         }
-        let mut bytes = Vec::new();
+        let size = response.content_length().unwrap_or_default();
+        if size > RESPONSE_BYTES as u64 {
+            return Err(ModelError::TooLarge);
+        }
+        let mut bytes = Vec::with_capacity(size as usize);
         while let Some(chunk) = response.chunk().await? {
             if bytes.len() + chunk.len() > RESPONSE_BYTES {
                 return Err(ModelError::TooLarge);

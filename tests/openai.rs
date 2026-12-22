@@ -207,6 +207,47 @@ async fn visible_notes_and_rejected_answers_stay_in_order() {
 }
 
 #[tokio::test]
+async fn oversized_declared_response_is_rejected_without_reading_the_body() {
+    let (listener, mut model) = local().await;
+    let server = async {
+        let (mut socket, _, _) = receive(&listener).await;
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1048577\r\n\r\n")
+            .await
+            .unwrap();
+    };
+    let (reply, ()) = tokio::join!(
+        model.respond(Request {
+            goal: "测试",
+            ..Default::default()
+        }),
+        server
+    );
+    assert_eq!(reply, Err(ModelError::TooLarge));
+}
+
+#[tokio::test]
+async fn response_without_declared_length_is_bounded_while_reading() {
+    let (listener, mut model) = local().await;
+    let server = async {
+        let (mut socket, _, _) = receive(&listener).await;
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        socket.write_all(&vec![b' '; (1 << 20) + 1]).await.unwrap();
+    };
+    let (reply, ()) = tokio::join!(
+        model.respond(Request {
+            goal: "测试",
+            ..Default::default()
+        }),
+        server
+    );
+    assert_eq!(reply, Err(ModelError::TooLarge));
+}
+
+#[tokio::test]
 async fn failures_are_classified_without_using_partial_content() {
     let (listener, mut model) = local().await;
     let request = Request {
@@ -224,7 +265,6 @@ async fn failures_are_classified_without_using_partial_content() {
         (400, json!({}), ModelError::Rejected),
         (200, truncated, ModelError::Protocol),
         (200, bad_args, ModelError::Protocol),
-        (200, json!("x".repeat(1024 * 1024)), ModelError::TooLarge),
     ] {
         let (result, _) = tokio::join!(model.respond(request), serve(&listener, status, &reply));
         assert_eq!(result, Err(expected));
