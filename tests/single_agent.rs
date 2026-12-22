@@ -1,40 +1,13 @@
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
-use serde_json::{Value, json};
-use spore::agent::{Agent, State, StopReason, Task};
+use serde_json::json;
+use spore::agent::{Agent, State, StopReason};
+use spore::config::Fixture;
 use spore::llm::{Exchange, FakeModel, Model, ModelError, Request, Turn};
 use spore::tool::{FixtureTools, ToolError, Tools};
 
-#[derive(Deserialize)]
-struct Fixture {
-    case: String,
-    task: Task,
-    model_turns: Vec<Turn>,
-    expected: Expected,
-}
-
-#[derive(Deserialize)]
-struct Expected {
-    tool_result: Value,
-    answer: String,
-    model_calls: usize,
-    tool_calls: usize,
-}
-
 fn sum_once() -> Fixture {
-    serde_json::from_str(include_str!("fixtures/sum_once.json")).unwrap()
-}
-
-impl Fixture {
-    fn model<'a>(&'a self, allowed: &'a FixtureTools) -> FakeModel<'a> {
-        FakeModel::new(
-            &self.task.goal,
-            allowed.definitions(),
-            &self.model_turns,
-            Ok(self.expected.tool_result.clone()),
-        )
-    }
+    Fixture::read(&include_bytes!("fixtures/sum_once.json")[..]).unwrap()
 }
 
 #[test]

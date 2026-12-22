@@ -1,0 +1,6 @@
+{
+  "case": "exhausted",
+  "task": {"id": "q-missing", "goal": "缺少模型响应。"},
+  "model_turns": [],
+  "expected": {"tool_result": null, "answer": "", "model_calls": 1, "tool_calls": 0}
+}

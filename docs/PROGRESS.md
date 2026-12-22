@@ -1,5 +1,12 @@
 # Spore 开发进度
 
+## 2026-12-22 · P1.2 离线命令和模型协议
+
+基线 `405892f`。先把 `tests/single_agent.rs` 的夹具读取移到 `src/config.rs`，让 `src/main.rs` 和测试共用同一条执行路径。输入最多 64 KiB，离线命令最多执行 24 轮，派发时限 5 秒。没有新增依赖。README 只提交运行示例，原有未提交的设计正文仍留在工作树。
+
+- `cargo test --offline --locked --test cli` 验证正常输出、格式错误及脚本耗尽。WSL stable 已补齐 Clippy；同一 Linux 工具链完成 §15.4 的格式、检查、Clippy、11 项回归和 release 构建。`target/release/spore run --fixture tests/fixtures/sum_once.json` 返回 42，模型 2 次、工具 1 次。该步原生 Linux release 文件用 `stat -c %s` 测得 728200 字节，非镜像大小。
+- 下一步：本地 HTTP 夹具验证 OpenAI 兼容请求、工具回填及错误映射。
+
 ## 2026-12-22 · P1.1 离线单题
 
 **P1.1 已通过，下一项是 P1.2。** 在仓库根目录执行 `cargo test --locked --test single_agent -- --nocapture` 可复现求和与失败路径。现有入口是 Rust 库和集成测试，尚无 CLI。
