@@ -76,3 +76,55 @@ fn failed_migration_does_not_leave_half_a_schema() {
     raw.execute_batch("PRAGMA user_version=99").unwrap();
     assert!(Store::open(&path).is_err());
 }
+#[test]
+fn pinned_wal_applies_backpressure_then_recovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wal.db");
+    let mut db = Store::open(&path).unwrap();
+    db.start("r", 1000, 100000, &["q"]).unwrap();
+    db.disk_limits(4_000_000, 128_000, 0).unwrap();
+    db.checkpoint().unwrap();
+    let raw = Connection::open(&path).unwrap();
+    raw.execute_batch("BEGIN; SELECT * FROM tasks;").unwrap();
+    let mut inserted = 0;
+    for i in 0..100 {
+        if db.prepare(intent(&format!("op{i}"))).is_err() {
+            break;
+        }
+        inserted += 1;
+    }
+    assert!(inserted > 0 && inserted < 100);
+    let before = db.progress("r", "q").unwrap();
+    assert_eq!(before.1, inserted);
+    assert_eq!(db.balance("r").unwrap().1, 40 * inserted);
+    raw.execute_batch("ROLLBACK").unwrap();
+    assert!(db.checkpoint().unwrap());
+    assert_eq!(fs_len(&path.with_file_name("wal.db-wal")), 0);
+    db.prepare(intent("after")).unwrap();
+}
+
+fn fs_len(path: &std::path::Path) -> u64 {
+    std::fs::metadata(path).unwrap().len()
+}
+
+#[test]
+fn sqlite_full_rolls_back_task_revision_and_reservation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Store::open(&dir.path().join("small.db")).unwrap();
+    db.start("r", 1000, 100, &["q"]).unwrap();
+    db.disk_limits(65536, 1_000_000, 0).unwrap();
+    let text = "z".repeat(65536);
+    let error = db
+        .prepare(Intent {
+            progress: &text,
+            ..intent("huge")
+        })
+        .unwrap_err();
+    assert_eq!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DiskFull)
+    );
+    assert_eq!(db.progress("r", "q").unwrap().1, 0);
+    assert_eq!(db.balance("r").unwrap(), (100, 0, 0));
+    assert_eq!(db.prepare(intent("huge")).unwrap(), Disposition::New);
+}
