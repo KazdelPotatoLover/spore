@@ -13,6 +13,7 @@ pub enum Stage {
     Assessing,
     Ready { since: u64 },
     Stalled,
+    Expired,
     Submitted(usize),
 }
 
