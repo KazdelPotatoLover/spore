@@ -1,4 +1,5 @@
 //! 离线赛场：题面与判题数据分开，时间均为开赛后的毫秒。
+use super::submission::Score;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -95,17 +96,29 @@ impl FakeCompetition {
         self.hint(q)
     }
 
+    /// 模拟规则：每题只计首个正确提交，以提交而非收到判题的时间排序。
+    pub fn score(&self, now: u64) -> Score {
+        let mut score = Score {
+            net: -i64::from(self.fees),
+            last_correct_ms: None,
+        };
+        for q in &self.paper.questions {
+            let first = self
+                .receipts
+                .iter()
+                .filter_map(|r| self.judgment(r.id, now))
+                .filter(|r| r.question == q.id && r.correct)
+                .map(|r| r.submitted_ms)
+                .min();
+            if let Some(time) = first {
+                score.net += i64::from(q.points);
+                score.last_correct_ms = score.last_correct_ms.max(Some(time));
+            }
+        }
+        score
+    }
+
     pub fn net(&self, now: u64) -> i64 {
-        self.paper
-            .questions
-            .iter()
-            .filter(|q| {
-                self.receipts
-                    .iter()
-                    .any(|r| r.question == q.id && r.correct && self.judgment(r.id, now).is_some())
-            })
-            .map(|q| i64::from(q.points))
-            .sum::<i64>()
-            - i64::from(self.fees)
+        self.score(now).net
     }
 }

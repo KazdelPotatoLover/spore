@@ -35,3 +35,33 @@ fn hint_requires_price_and_budget_and_is_charged_once() {
     assert!(p.buy_hint("A", Some(100), 3).is_some());
     assert_eq!(p.net(3), -100);
 }
+
+#[test]
+fn official_net_then_last_correct_time_breaks_ties() {
+    use spore::competition::submission::Score;
+    let mut scores = [(700, 45), (700, 40), (710, 50)].map(|(net, t)| Score {
+        net,
+        last_correct_ms: Some(t * 60_000),
+    });
+    scores.sort_by_key(Score::rank_key);
+    assert_eq!(
+        scores.map(|s| s.last_correct_ms.unwrap() / 60_000),
+        [50, 40, 45]
+    );
+    let mut p = platform();
+    p.buy_hint("A", Some(100), 0).unwrap();
+    let id = p.submit("B", "first", "42", 20).unwrap();
+    assert!(p.score(34).last_correct_ms.is_none());
+    for _ in 0..2 {
+        assert!(p.judgment(id, 35).unwrap().correct);
+    }
+    p.submit("B", "again", "42", 40).unwrap();
+    p.submit("C", "wrong", "0", 49).unwrap();
+    assert_eq!(
+        p.score(64),
+        Score {
+            net: 0,
+            last_correct_ms: Some(20)
+        }
+    );
+}
