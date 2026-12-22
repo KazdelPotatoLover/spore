@@ -1,0 +1,13 @@
+{
+  "paper": {
+    "id":"arithmetic-1", "deadline_ms":50,
+    "questions":[
+      {"id":"A","name":"数列","description":"求 1 到 100 的平方和","kind":"math","points":500,"difficulty":3,"hint_price":100},
+      {"id":"B","name":"相加","description":"求 12 与 30 的和","kind":"math","points":100,"difficulty":1},
+      {"id":"C","name":"倍数","description":"求 9 的两倍","kind":"math","points":200}
+    ]
+  },
+  "judge_ms":15,
+  "answers":{"A":"338350","B":"42","C":"18"},
+  "hints":{"A":"使用平方和公式"}
+}
