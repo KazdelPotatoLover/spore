@@ -4,12 +4,14 @@ use super::{
     strategy::{Stage, Strategy},
     submission::Score,
 };
+use crate::storage::sqlite::Store;
 use crate::{
     agent::{Agent, State, StopReason, Task},
     kernel::runtime::Runtime,
     llm::{FakeModel, Turn},
     tool::{FixtureTools, ToolCall, Tools},
 };
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::time::{Duration, Instant};
@@ -35,6 +37,54 @@ pub struct Report<'a> {
 }
 
 impl Simulation {
+    pub fn finished(&self) -> bool {
+        self.strategy
+            .next(self.platform.paper(), &self.stages, self.now)
+            .is_none()
+    }
+
+    /// 假平台和选题状态属于同一个本地事务；真实外部操作不能用这种方式重放。
+    pub fn checkpoint(&self, store: &mut Store, run: &str) -> rusqlite::Result<()> {
+        let snapshot = serde_json::to_string(self)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        store.before_write()?;
+        let tx = store.db.transaction()?;
+        let revision = self
+            .stages
+            .iter()
+            .filter(|s| !matches!(s, Stage::Ready { .. }))
+            .count() as i64;
+        if revision == 0 {
+            tx.execute(
+                "INSERT INTO runs(id,deadline_ms,budget) VALUES(?,?,0)",
+                params![run, self.platform.paper().deadline_ms as i64],
+            )?;
+            tx.execute(
+                "INSERT INTO tasks(run_id,id,progress) VALUES(?,'simulation',?)",
+                params![run, snapshot],
+            )?;
+        } else {
+            let state = if self.finished() {
+                "completed"
+            } else {
+                "running"
+            };
+            let n=tx.execute("UPDATE tasks SET progress=?,revision=?,state=? WHERE run_id=? AND id='simulation' AND revision=? AND state<>'completed'",params![snapshot,revision,state,run,revision-1])?;
+            if n != 1 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
+            tx.execute("UPDATE runs SET state=? WHERE id=?", [state, run])?;
+        }
+        tx.commit()
+    }
+
+    pub fn load(store: &Store, run: &str) -> Result<Self, &'static str> {
+        let (snapshot, _) = store
+            .progress(run, "simulation")
+            .map_err(|_| "读取模拟赛进度失败")?;
+        serde_json::from_str(&snapshot).map_err(|_| "模拟赛快照格式错误")
+    }
+
     pub fn new(strategy: Strategy) -> Self {
         let platform: FakeCompetition =
             serde_json::from_str(include_str!("../../tests/fixtures/contest.json"))
