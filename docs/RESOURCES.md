@@ -1,0 +1,82 @@
+# Spore 离线镜像达标，正式资源环境待验收
+
+D01 通过。D02、D03 只完成开发环境验证，不能据此承诺 6 GB 宿主、10 GB 持久卷或整场比赛的容量。
+
+## 测试范围
+
+- 2026-12-22，分支 `main`。发布程序 `e6dbb51`，镜像 `9c0933f`，Compose `d289975`，压力测试 `3b2e3a0`，恢复测试 `d8e35d1`。实测时各测试文件尚未提交，列出的版本为随后提交的同一内容。既有 README 设计正文、手册与 ADR 保留在工作树，不进镜像。
+- WSL2 Ubuntu 26.04，Linux 6.18.33.2 x86_64，Ryzen 7 8845HS，16 个逻辑 CPU（uname、lscpu）。/proc/meminfo：总量 16,017,052 KiB，采样时可用 11,247,096 KiB。df -B1：构建目录所在卷可用 476,478,291,968 字节；不是专用比赛卷。
+- Rust 1.98.0、Docker Engine 20.10.20、Compose v2.40.3、cgroup v2。Compose 设置 256 MiB 内存、零额外交换、64 个进程、16 MiB 临时盘；实测限制与配置一致。运行时只用固定脚本和本地文件，不接真实平台或付费模型，不采样随机题目。
+
+## D01 同一静态文件在宿主和 Alpine 输出一致
+
+| 采集方式 | 单个发布物的字节数 |
+| --- | ---: |
+| stat，普通 Linux GNU release，裁剪符号前 / 后 | 4,187,112 / 3,461,648 |
+| stat，静态 PIE，file 和 ldd 确认无动态库依赖 | 4,506,992 |
+| docker image inspect 的 .Size，含 Alpine 3.23.7 基础层 | 12,930,262 |
+| docker save 经 gzip -n，已校验并重新载入本机 | 5,889,922 |
+
+宿主空目录清空环境变量，容器 UID 10001、只读根目录、禁网。各执行一次 [README](../README.md) 的内置算术赛。两份完整报告一致：动态策略 300 分、最后正确提交 28 ms（假时钟）、4 次假模型、1 次工具、1 题未交。首题暂停后换容器恢复，重复恢复报告不变。SQLite 随程序编译。未测 HTTPS、其他架构或升级时多版本共存峰值。构建缓存不随镜像交付。
+
+## D02 一分钟混合负载完成 18,496 个任务
+
+数据来自 [pressure.rs](../tests/pressure.rs) 的一次静态 release 测试。只读挂载测试程序，不改运行镜像。当前线程 Tokio 运行时每批 32 个根 Agent，4 个执行槽、4 个模型许可、2 个工具许可。3 个模拟环境保持占用，每批拒绝第 4 个开启申请。模型实际等待 2 或 12 ms；每批半数直接回答，另半数调用原生工具读取同一份 1 MiB 文件，核验 1,024 字节预览及截断标记。
+
+- 先跑一批冒烟。计时样本为自定 60 秒开发压测，达到时长后完成当批即停。共 60,022 ms、578 批、27,744 次模型、9,248 次读取，任务失败 0。准入前到首次进入模型的最长耗时为 64,746 µs，含调度和排队，不是纯网络延迟。
+- 许可观测峰值：存续 32、模型 4、工具 2。每批结束后可用数均回到 32/4/4/2，关闭环境后占位为 0。执行槽只验证余额，不推断实际 CPU 并行度。父子等待由独立的 delegation 测试覆盖，未计入上述吞吐量。
+- 容器 memory.current 前后为 1,929,216 / 2,551,808 字节，memory.peak 为 5,480,448 字节，pids.peak 为 6，oom 和 oom_kill 均为 0。含观测 shell、测试程序和缓存，不是宿主峰值或正式 CLI 多题性能。du -sk /data 前后均为 4 KiB。
+- 另一个容器连续跑 5 轮 CLI 建场、暂停、跨进程恢复和删除本轮临时数据。每轮关库时目录 52 KiB，删除后均为 4 KiB。逐轮回收后 memory.current 为 3,092,480、3,403,776、3,510,272、3,928,064、3,674,112 字节；峰值 4,923,392 字节。短样本不能排除长期增长。
+
+## D03 写压中断后，进度和预算与连续运行一致
+
+单独挂载临时盘，stat -f 初始可用 2,005,000,192 字节，仅在 2 GB 安全预留附近写少量测试数据。该盘占用容器内存，不模拟持久介质的性能或掉电行为。
+
+- [recovery.rs](../tests/recovery.rs)：两组各 128 笔，每笔更新 32 KiB，主库上限 2 MiB，WAL 写前检查阈值 1 MiB。按笔采样 WAL 最大 1,067,112 字节，超过阈值 18,536 字节；该阈值不是硬上限。连续组和杀停组最小可用空间分别为 2,003,783,680 和 2,003,668,992 字节。
+- 最后一笔派发后对子进程发 SIGKILL。重开后只有 1 笔待核对，拒绝再派发；补记回执后两组进度一致，预算均为总额 640、预留 0、已用 384。检查点将 WAL 截为 0，随后可继续写入。
+- 同一容器串行通过恢复 4 项、存储 4 项、工作区 2 项、环境 2 项、委派 7 项。包括 SQLITE_FULL 回滚、阻塞检查点、缓存回收、迁移失败和租约重启。结束后临时盘可用空间回到初始值。容器 memory.peak 为 5,177,344 字节，oom_kill 为 0。
+- 另一空盘中首题暂停后写入 4,751,360 字节占位。剩余 2,000,195,584 字节，低于 Store 所需的 2 GB 加 256 KiB，恢复命令非零退出，主库 SHA-256 不变。删除占位后可用 2,004,951,040 字节，恢复至 300 分；容器 memory.peak 为 8,146,944 字节，oom_kill 为 0。
+
+## 复现步骤与未验收项
+
+只运行样例时，可在 Linux x86_64 上将镜像归档和 `compose.yaml` 放到同一目录，执行 `docker load -i spore-linux-amd64.tar.gz`，再按 README 启动 Compose。归档中的镜像标签为 `spore:local`，不含测试程序。
+
+复现压力测试时，从仓库根目录按 README 构建镜像。以下命令使用独立 Compose 项目，仅清理该次测试卷。Cargo 依赖已缓存时可加 `--offline`。
+
+```sh
+set -eu
+export RUSTFLAGS=-Ctarget-feature=+crt-static
+cargo test --locked --release --target x86_64-unknown-linux-gnu --no-run --test pressure --test recovery
+deps=target/x86_64-unknown-linux-gnu/release/deps
+pressure=$(find "$deps" -type f -name 'pressure-*' -executable)
+recovery=$(find "$deps" -type f -name 'recovery-*' -executable)
+# 若有多版产物，改用上面 Cargo 输出的两个 Executable 路径。
+test -x "$pressure"
+test -x "$recovery"
+export COMPOSE_PROJECT_NAME=spored02$$
+docker compose run --rm -T -v "$PWD/$pressure:/pressure:ro" -e TMPDIR=/data -e SPORE_STRESS_SECONDS=60 --entrypoint /bin/sh spore -ec '
+  cd /sys/fs/cgroup; cat memory.current memory.max memory.swap.max; du -sk /data
+  /pressure --nocapture
+  cat memory.current memory.peak memory.events pids.peak; du -sk /data'
+docker compose down -v
+```
+
+仅在下面自动销毁的 Docker 临时盘中注入空间不足，不在宿主机上生成占位文件。
+
+```sh
+scratch() {
+  docker run --rm --network none --read-only --memory=256m --memory-swap=256m --pids-limit=64 --cap-drop=ALL --security-opt no-new-privileges --tmpfs /data:rw,size=2005000000,uid=10001,gid=10001,mode=0700 -e TMPDIR=/data --entrypoint /bin/sh "$@"
+}
+scratch -v "$PWD/$recovery:/recovery:ro" spore:local -ec '/recovery --test-threads=1 --nocapture'
+scratch spore:local -ec '
+  spore simulate --config /etc/spore.toml --pause-after 1
+  sha256sum spore.db > before
+  dd if=/dev/zero of=pad bs=4096 count=1160
+  stat -f -c %a:%S .
+  if spore resume --config /etc/spore.toml; then exit 1; fi
+  sha256sum -c before; rm pad before; stat -f -c %a:%S .
+  spore resume --config /etc/spore.toml
+  cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.events'
+```
+
+正式验收还缺目标宿主、独立 10 GB 持久卷和官方赛程长度。复测时同时记录系统余量、容器峰值、镜像升级重叠、日志与工作区累计占用，核对中断恢复结果和安全预留。若题目容器共机，还要计入它们的资源。
