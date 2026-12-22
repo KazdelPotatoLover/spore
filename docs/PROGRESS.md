@@ -2,6 +2,8 @@
 
 ## 2026-12-22 · P1.1 离线单题
 
+**P1.1 已通过，下一项是 P1.2。** 在仓库根目录执行 `cargo test --locked --test single_agent -- --nocapture` 可复现求和与失败路径。现有入口是 Rust 库和集成测试，尚无 CLI。
+
 基线：`main`，`251deff`。接手时 `README.md` 已修改，`docs/DEVELOPMENT.md` 和 ADR-001 至 ADR-008 尚未跟踪。本次保留这些文件，不纳入实现提交。范围以开发手册 §03、§14、§16.3 为准。
 
 ### 受限求和工具已通过单元测试
@@ -14,4 +16,35 @@
 
 - ADR-005、ADR-007，A02 的协议部分。`src/llm.rs` 通过 `Model` 接口接收目标、获准工具定义和上一次交互。`FakeModel` 借用固定脚本，仅复制当前响应。每个工具轮只接受一个调用，不截取多调用批次。
 - `tests/single_agent.rs` 从 `tests/fixtures/sum_once.json` 编译期载入 §03 夹具。目标或工具定义不符、遗漏回填、替换参数、调用 ID 或值错误都不能取走下一轮响应；脚本耗尽返回明确错误。
-- `cargo test --locked --offline --test single_agent fake_requires` 通过，全部 3 个测试通过，格式、检查、Clippy 和 release 构建通过。尚待接通单 Agent 的执行、验收和停止。
+- `cargo test --locked --offline --test single_agent fake_requires` 通过，该步全部 3 个测试通过，格式、检查、Clippy 和 release 构建通过。
+
+### 单 Agent 已能验收答案并拒绝迟到事件
+
+- ADR-001、002、005、006、007；A02 通过，A04、A05 仅验证本项覆盖的子场景。`src/lib.rs` 导出 `src/agent.rs`。`Agent::run` 借用一份根任务，接收模型、工具、时钟和校验函数。工具回填须同时匹配本轮和调用 ID，候选文本通过本地校验才会完成。
+- `tests/single_agent.rs` 的 `sum_once` 实测：`q-sum` 经 2 次假模型请求、1 次工具执行返回 `Completed("42")`。重放 `call-1` 后状态、回填和次数不变。另设 4 轮未知工具脚本，限制 3 轮，实测第 3 轮后以 `RoundLimit` 停止，保留 `UnknownTool` 错误，工具执行 0 次。
+- 等待状态独占一个在途名额，初始和终止时占用均为 0。仅保留最近一组调用和结果，不积累历史；终态随内存对象释放。假时钟推进至截止点后不再派发工具。未引入异步 I/O、凭证读取、真实服务或脚本执行，没有新增运行配置或数据库迁移。
+
+### 验证与限制
+
+在上述 WSL 环境，使用本地缓存及锁文件执行以下命令，均通过。全目标回归共 3 个单元测试、5 个集成测试。另用 `env -i` 直接运行生成的集成测试二进制，5 个测试均通过。
+
+```sh
+cargo test --locked --offline --test single_agent -- --nocapture
+cargo fmt --all -- --check
+cargo check --locked --offline --all-targets
+cargo test --locked --offline --all-targets
+cargo build --locked --offline --release
+```
+
+WSL 缺少 Clippy，Windows 离线缓存版本不符，且 UNC 路径不支持增量编译锁。使用 WSL 的 `cargo vendor --offline --locked target/clippy-vendor > target/clippy-vendor.toml` 临时准备依赖，再用同版本 Windows 工具链（`x86_64-pc-windows-msvc`）在 PowerShell 执行以下检查，三个小点均通过。未修改全局配置或锁定版本。
+
+```powershell
+$env:CARGO_INCREMENTAL='0'
+cargo clippy --offline --locked --config target/clippy-vendor.toml --target-dir target/windows --all-targets -- -D warnings
+```
+
+当前只验证固定本地脚本、单轮单工具和派发前的时限检查，不支持中断阻塞调用、崩溃恢复或并行执行。未进行网络系统调用跟踪、真实 API、镜像及资源压测。宿主 6 GB 内存、10 GB 可用磁盘和镜像不超过 100 MB 是 ADR-001 的目标，不能从本次测试推断已达标。
+
+### 下一项 P1.2 以离线命令和本地 HTTP 夹具验收
+
+保留现有回归，按手册 §14 增加 `src/main.rs`、`src/config.rs`、`src/error.rs` 和 `src/llm/openai.rs`。输入为同一份 `tests/fixtures/sum_once.json` 和本地 HTTP 夹具。验收条件：离线单题命令输出匹配的答案和调用次数；本地协议测试验证请求、原生工具调用及错误映射，无需真实端点或密钥。
