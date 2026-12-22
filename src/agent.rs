@@ -88,8 +88,8 @@ impl<'a> Agent<'a> {
         true
     }
 
-    /// 同步驱动本地夹具。每次派发前读取注入的时钟，候选答案由调用方验收。
-    pub fn run(
+    /// 每次派发前读取注入的时钟，候选答案由调用方验收。
+    pub async fn run(
         &mut self,
         model: &mut impl Model,
         tools: &mut impl Tools,
@@ -108,11 +108,13 @@ impl<'a> Agent<'a> {
 
             self.state = State::WaitingForModel;
             self.model_calls += 1;
-            let reply = model.respond(Request {
-                goal: &self.task.goal,
-                tools: tools.definitions(),
-                previous: self.previous.as_ref(),
-            });
+            let reply = model
+                .respond(Request {
+                    goal: &self.task.goal,
+                    tools: tools.definitions(),
+                    previous: self.previous.as_ref(),
+                })
+                .await;
             self.state = match reply {
                 Err(error) => State::Stopped(StopReason::Model(error)),
                 Ok(Turn::Final { text }) if validate(&text) => State::Completed(text),

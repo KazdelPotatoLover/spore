@@ -1,7 +1,9 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+pub use crate::error::ModelError;
 use crate::tool::{ToolCall, ToolError, ToolResult, ToolSpec};
+pub mod openai;
 
 /// 单题夹具每轮最多一次工具调用，不能静默丢弃额外调用。
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -24,15 +26,11 @@ pub struct Request<'a> {
     pub previous: Option<&'a Exchange>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModelError {
-    InvalidRequest,
-    InvalidFeedback,
-    ScriptExhausted,
-}
-
 pub trait Model {
-    fn respond(&mut self, request: Request<'_>) -> Result<Turn, ModelError>;
+    fn respond(
+        &mut self,
+        request: Request<'_>,
+    ) -> impl Future<Output = Result<Turn, ModelError>> + Send;
 }
 
 /// 借用离线脚本，只有通过协议校验才能取走下一轮响应。
@@ -66,7 +64,7 @@ impl<'a> FakeModel<'a> {
 }
 
 impl Model for FakeModel<'_> {
-    fn respond(&mut self, request: Request<'_>) -> Result<Turn, ModelError> {
+    async fn respond(&mut self, request: Request<'_>) -> Result<Turn, ModelError> {
         if request.goal.is_empty() || request.goal != self.goal || request.tools != self.tools {
             return Err(ModelError::InvalidRequest);
         }

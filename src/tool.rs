@@ -9,7 +9,7 @@ pub struct ToolCall {
     pub arguments: Value,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, serde::Serialize)]
 pub struct ToolSpec {
     pub name: &'static str,
     pub description: &'static str,

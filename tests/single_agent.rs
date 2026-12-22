@@ -10,8 +10,8 @@ fn sum_once() -> Fixture {
     Fixture::read(&include_bytes!("fixtures/sum_once.json")[..]).unwrap()
 }
 
-#[test]
-fn fake_requires_the_goal_allowed_tools_and_matching_exchange() {
+#[tokio::test]
+async fn fake_requires_the_goal_allowed_tools_and_matching_exchange() {
     let f = sum_once();
     assert_eq!(f.case, "sum_once");
     assert_eq!(f.task.id, "q-sum");
@@ -29,16 +29,16 @@ fn fake_requires_the_goal_allowed_tools_and_matching_exchange() {
             ..first
         },
     ] {
-        assert_eq!(model.respond(bad), Err(ModelError::InvalidRequest));
+        assert_eq!(model.respond(bad).await, Err(ModelError::InvalidRequest));
     }
-    let Turn::ToolCalls { calls: [call] } = model.respond(first).unwrap() else {
+    let Turn::ToolCalls { calls: [call] } = model.respond(first).await.unwrap() else {
         panic!("首轮应请求工具");
     };
     assert_eq!(call.id, "call-1");
     let mut tools = FixtureTools::default();
     let result = tools.invoke(&call);
     let exchange = Exchange { call, result };
-    assert_eq!(model.respond(first), Err(ModelError::InvalidFeedback));
+    assert_eq!(model.respond(first).await, Err(ModelError::InvalidFeedback));
     let mut wrong_call = exchange.clone();
     wrong_call.call.arguments = json!({"a": 18, "b": 24});
     let mut wrong_id = exchange.clone();
@@ -50,25 +50,31 @@ fn fake_requires_the_goal_allowed_tools_and_matching_exchange() {
             previous: Some(&wrong),
             ..first
         };
-        assert_eq!(model.respond(request), Err(ModelError::InvalidFeedback));
+        assert_eq!(
+            model.respond(request).await,
+            Err(ModelError::InvalidFeedback)
+        );
     }
     let second = Request {
         previous: Some(&exchange),
         ..first
     };
     assert_eq!(
-        model.respond(second),
+        model.respond(second).await,
         Ok(Turn::Final {
             text: f.expected.answer.clone()
         })
     );
     assert_eq!(model.turns_sent(), f.expected.model_calls);
     assert_eq!(tools.executions(), f.expected.tool_calls);
-    assert_eq!(model.respond(second), Err(ModelError::ScriptExhausted));
+    assert_eq!(
+        model.respond(second).await,
+        Err(ModelError::ScriptExhausted)
+    );
 }
 
-#[test]
-fn sum_once_completes_and_ignores_late_completion() {
+#[tokio::test]
+async fn sum_once_completes_and_ignores_late_completion() {
     let f = sum_once();
     let allowed = FixtureTools::default();
     let mut model = f.model(&allowed);
@@ -78,7 +84,7 @@ fn sum_once_completes_and_ignores_late_completion() {
     let validate = |text: &str| text == f.expected.answer;
     let initial = agent.in_flight();
     assert_eq!(initial, 0);
-    agent.run(&mut model, &mut tools, || now, validate);
+    agent.run(&mut model, &mut tools, || now, validate).await;
 
     assert_eq!(agent.state(), &State::Completed("42".into()));
     assert_eq!(agent.in_flight(), initial);
@@ -87,7 +93,7 @@ fn sum_once_completes_and_ignores_late_completion() {
     assert_eq!(exchange.result.call_id, "call-1");
     assert_eq!(exchange.result.outcome, Ok(f.expected.tool_result.clone()));
     assert!(!agent.complete_tool(1, exchange.result.clone()));
-    agent.run(&mut model, &mut tools, || now, validate);
+    agent.run(&mut model, &mut tools, || now, validate).await;
     assert_eq!(agent.previous(), Some(&exchange));
     assert_eq!(agent.state(), &State::Completed("42".into()));
     assert_eq!(agent.model_calls(), f.expected.model_calls);
@@ -103,8 +109,8 @@ fn sum_once_completes_and_ignores_late_completion() {
     );
 }
 
-#[test]
-fn repeated_unknown_tool_stops_before_the_next_request() {
+#[tokio::test]
+async fn repeated_unknown_tool_stops_before_the_next_request() {
     let f = sum_once();
     let mut turn = f.model_turns[0].clone();
     let Turn::ToolCalls { calls: [call] } = &mut turn else {
@@ -122,7 +128,9 @@ fn repeated_unknown_tool_stops_before_the_next_request() {
     let mut tools = FixtureTools::default();
     let now = Instant::now();
     let mut agent = Agent::new(&f.task, 3, now + Duration::from_secs(1));
-    agent.run(&mut model, &mut tools, || now, |_| panic!("没有候选答案"));
+    agent
+        .run(&mut model, &mut tools, || now, |_| panic!("没有候选答案"))
+        .await;
     assert_eq!(agent.state(), &State::Stopped(StopReason::RoundLimit));
     assert_eq!(
         agent.previous().unwrap().result.outcome,
@@ -134,8 +142,8 @@ fn repeated_unknown_tool_stops_before_the_next_request() {
     assert_eq!(agent.in_flight(), 0);
 }
 
-#[test]
-fn rejected_answer_does_not_complete_the_task() {
+#[tokio::test]
+async fn rejected_answer_does_not_complete_the_task() {
     let mut f = sum_once();
     f.model_turns[1] = Turn::Final { text: "41".into() };
     let allowed = FixtureTools::default();
@@ -143,19 +151,21 @@ fn rejected_answer_does_not_complete_the_task() {
     let mut tools = FixtureTools::default();
     let now = Instant::now();
     let mut agent = Agent::new(&f.task, 2, now + Duration::from_secs(1));
-    agent.run(
-        &mut model,
-        &mut tools,
-        || now,
-        |text| text == f.expected.answer,
-    );
+    agent
+        .run(
+            &mut model,
+            &mut tools,
+            || now,
+            |text| text == f.expected.answer,
+        )
+        .await;
     assert_eq!(agent.state(), &State::Stopped(StopReason::RejectedAnswer));
     assert_eq!(tools.executions(), 1);
     assert_eq!(agent.in_flight(), 0);
 }
 
-#[test]
-fn deadline_between_model_and_tool_prevents_execution() {
+#[tokio::test]
+async fn deadline_between_model_and_tool_prevents_execution() {
     let f = sum_once();
     let allowed = FixtureTools::default();
     let mut model = f.model(&allowed);
@@ -164,7 +174,9 @@ fn deadline_between_model_and_tool_prevents_execution() {
     let deadline = now + Duration::from_secs(1);
     let mut clock = [now, deadline].into_iter();
     let mut agent = Agent::new(&f.task, 2, deadline);
-    agent.run(&mut model, &mut tools, || clock.next().unwrap(), |_| false);
+    agent
+        .run(&mut model, &mut tools, || clock.next().unwrap(), |_| false)
+        .await;
     assert_eq!(agent.state(), &State::Stopped(StopReason::Deadline));
     assert_eq!(agent.model_calls(), 1);
     assert_eq!(tools.executions(), 0);

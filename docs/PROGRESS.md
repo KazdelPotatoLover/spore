@@ -5,7 +5,8 @@
 基线 `405892f`。先把 `tests/single_agent.rs` 的夹具读取移到 `src/config.rs`，让 `src/main.rs` 和测试共用同一条执行路径。输入最多 64 KiB，离线命令最多执行 24 轮，派发时限 5 秒。没有新增依赖。README 只提交运行示例，原有未提交的设计正文仍留在工作树。
 
 - `cargo test --offline --locked --test cli` 验证正常输出、格式错误及脚本耗尽。WSL stable 已补齐 Clippy；同一 Linux 工具链完成 §15.4 的格式、检查、Clippy、11 项回归和 release 构建。`target/release/spore run --fixture tests/fixtures/sum_once.json` 返回 42，模型 2 次、工具 1 次。该步原生 Linux release 文件用 `stat -c %s` 测得 728200 字节，非镜像大小。
-- 下一步：本地 HTTP 夹具验证 OpenAI 兼容请求、工具回填及错误映射。
+- P1.2 通过。ADR-005、007，M01：`src/llm/openai.rs` 使用 Tokio 和关闭默认特性的 reqwest（JSON、rustls），复用客户端；`src/error.rs` 只返回错误类别。`cargo test --locked --offline --test openai` 在回环端口核对两轮角色、定义、工具参数、ID、可选用量、认证/限流/服务故障、截断和 1 MiB 响应上限。初次生成锁文件时本地索引只有被撤回的间接依赖版本，刷新 Cargo 索引后测试全部离线。§15.4 全部通过，13 个测试；同口径 release 文件 1185528 字节。CLI 仍只用假模型，未测真实服务。
+- 下一步 P1.3：按原次序回填有界并行调用，验证轮次、取消、超时和输入输出限制。
 
 ## 2026-12-22 · P1.1 离线单题
 
