@@ -12,7 +12,7 @@ pub enum Admission {
 }
 
 pub struct Runtime {
-    budget: Budget,
+    pub(crate) budget: Budget,
     max_agents: u32,
     max_tools: u32,
     stopping: watch::Sender<bool>,
@@ -53,7 +53,7 @@ impl Runtime {
             .map_err(|_| Admission::Busy)
     }
 
-    async fn cancelled(&self) {
+    pub(crate) async fn cancelled(&self) {
         let mut signal = self.stopping.subscribe();
         let _ = signal.wait_for(|stop| *stop).await;
     }

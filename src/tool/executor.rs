@@ -1,4 +1,4 @@
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, stream::FuturesOrdered};
 
 use super::{ToolCall, ToolResult, Tools};
 
@@ -26,7 +26,13 @@ pub(crate) async fn batch(
             results.push(invoke(first).await);
             calls = &calls[1..];
         } else {
-            let mut pending = stream::iter(&calls[..count]).map(invoke).buffered(4);
+            let mut pending = FuturesOrdered::new();
+            for call in &calls[..count] {
+                if pending.len() == 4 {
+                    results.push(pending.next().await.unwrap());
+                }
+                pending.push_back(invoke(call));
+            }
             while let Some(result) = pending.next().await {
                 results.push(result);
             }

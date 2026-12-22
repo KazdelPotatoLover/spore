@@ -62,6 +62,7 @@ impl Agent<'_> {
                 if result.is_err() { self.state = State::Stopped(StopReason::WorkerFailed); }
             }
         }
+        tools.finish().await;
     }
 
     /// 每次派发前读取注入的时钟，候选答案由调用方验收。
@@ -135,6 +136,7 @@ impl Agent<'_> {
             };
 
             if let State::WaitingForTool(calls) = &self.state {
+                tools.begin_round(&self.task.id, self.model_calls);
                 if now() >= self.deadline {
                     self.state = State::Stopped(StopReason::Deadline);
                     break;

@@ -123,3 +123,85 @@ fn settlement_is_once_only_and_unknown_usage_stays_reserved() {
     book.close();
     assert!(book.reserve(&rt, "a", 3, &spawn("s3", 100)).is_err());
 }
+use spore::{
+    agent::{Agent, State, delegation::Family},
+    llm::{Model, ModelError, Request, Turn},
+    tool::{FixtureTools, Tools},
+};
+
+struct Parent;
+impl Model for Parent {
+    async fn respond(&mut self, r: Request<'_>) -> Result<Turn, ModelError> {
+        let call = match r.previous.first() {
+            None => spawn("start", 3000),
+            Some(e) if e.call.name == "agent_spawn" => {
+                let child = &e.result.outcome.as_ref().unwrap()["child_id"];
+                ToolCall {
+                    id: "wait".into(),
+                    name: "agent_wait".into(),
+                    arguments: json!({"child_id":child}),
+                }
+            }
+            Some(e) => {
+                assert_eq!(
+                    e.result.outcome.as_ref().unwrap()["status"],
+                    json!({"completed":"child-result"})
+                );
+                return Ok(Turn::Final {
+                    text: "parent-result".into(),
+                });
+            }
+        };
+        Ok(Turn::ToolCalls { calls: vec![call] })
+    }
+}
+
+struct Child;
+impl Model for Child {
+    async fn respond(&mut self, r: Request<'_>) -> Result<Turn, ModelError> {
+        assert_eq!(r.goal, "检查格式");
+        assert!(r.tools.is_empty());
+        if r.previous.is_empty() {
+            return Ok(Turn::ToolCalls {
+                calls: vec![spawn("invalid", 100)],
+            });
+        }
+        assert_eq!(r.previous[0].result.outcome, Err(ToolError::Denied));
+        Ok(Turn::Final {
+            text: "child-result".into(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn parent_wait_and_child_finish_with_one_execution_model_and_tool_slot() {
+    let rt = Arc::new(Runtime::new(2, 1, 1, 1).unwrap());
+    let initial = rt.available();
+    let task = spore::agent::Task {
+        id: "a".into(),
+        goal: "父目标".into(),
+    };
+    let mut agent = Agent::new(&task, 3, Instant::now() + Duration::from_secs(2));
+    let mut family = Family::new(
+        rt.clone(),
+        Book::new("a", limits()).unwrap(),
+        FixtureTools::default(),
+        |_| (Child, FixtureTools::default()),
+    )
+    .unwrap();
+    assert_eq!(
+        family
+            .definitions()
+            .iter()
+            .filter(|s| s.name.starts_with("agent_"))
+            .count(),
+        4
+    );
+    rt.run(&mut agent, &mut Parent, &mut family, |s| {
+        s == "parent-result"
+    })
+    .await
+    .unwrap();
+    assert_eq!(agent.state(), &State::Completed("parent-result".into()));
+    assert_eq!(rt.available(), initial);
+}

@@ -17,7 +17,7 @@ pub struct ToolCall {
     pub arguments: Value,
 }
 
-#[derive(Debug, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ToolSpec {
     pub name: &'static str,
     pub description: &'static str,
@@ -48,6 +48,10 @@ pub struct ToolResult {
 /// 只暴露本任务获准的定义；实际调用仍需校验名称和参数。
 pub trait Tools: Sync {
     fn definitions(&self) -> &[ToolSpec];
+    fn begin_round(&mut self, _task: &str, _round: usize) {}
+    fn finish(&mut self) -> impl Future<Output = ()> + Send {
+        std::future::ready(())
+    }
     fn independent(&self, _call: &ToolCall) -> bool {
         false
     }

@@ -1,9 +1,11 @@
 //! 单根任务的单写入账本。子任务只持有独立目标、授权子集和显式输入引用。
 use super::Task;
+mod family;
 use crate::{
     kernel::runtime::Runtime,
     tool::{ToolCall, ToolError},
 };
+pub use family::Family;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, watch};
