@@ -108,6 +108,7 @@ impl Agent<'_> {
 
             let request = Request {
                 system: self.system.as_deref(),
+                dialogue: self.dialogue,
                 history: &[],
                 assistant: self.latest.assistant.as_deref(),
                 feedback: self.latest.feedback,

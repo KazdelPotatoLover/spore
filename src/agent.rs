@@ -45,6 +45,7 @@ pub enum StopReason {
 pub struct Agent<'a> {
     task: &'a Task,
     system: Option<Box<str>>,
+    dialogue: &'a [(&'a str, &'a str)],
     state: State,
     history: Vec<Round>,
     latest: Round,
@@ -63,6 +64,7 @@ impl<'a> Agent<'a> {
         Self {
             task,
             system: None,
+            dialogue: &[],
             state: State::Ready,
             history: Vec::new(),
             latest: Round::default(),
@@ -95,6 +97,11 @@ impl<'a> Agent<'a> {
 
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    pub fn with_dialogue(mut self, dialogue: &'a [(&'a str, &'a str)]) -> Self {
+        self.dialogue = dialogue;
+        self
     }
 
     /// 内部 JSON 默认 64 KiB，确认服务窗口后可按题设置，最多 256 KiB；不预分配。

@@ -58,6 +58,12 @@ pub(super) fn post(
 
 fn input<S: Serializer>(request: &Request<'_>, serializer: S) -> Result<S::Ok, S::Error> {
     let mut seq = serializer.serialize_seq(None)?;
+    for &(question, answer) in request.dialogue {
+        seq.serialize_element(
+            &json!({"role":"user","content":[{"type":"input_text","text":question}]}),
+        )?;
+        seq.serialize_element(&json!({"role":"assistant","content":answer}))?;
+    }
     seq.serialize_element(
         &json!({"role":"user","content":[{"type":"input_text","text":request.goal}]}),
     )?;
@@ -77,6 +83,31 @@ fn input<S: Serializer>(request: &Request<'_>, serializer: S) -> Result<S::Ok, S
         }
     }
     seq.end()
+}
+
+#[test]
+fn follow_up_preserves_roles_for_responses() {
+    let request = Request {
+        dialogue: &[("第一问", "回答")],
+        goal: "追问",
+        ..Default::default()
+    };
+    let body = Body {
+        model: "local",
+        stream: true,
+        store: false,
+        instructions: request.system,
+        max_output_tokens: None,
+        input: request,
+        tools: &[],
+    };
+    let value = serde_json::to_value(body).unwrap();
+    assert_eq!(value["input"][0]["content"][0]["text"], "第一问");
+    assert_eq!(
+        value["input"][1],
+        json!({"role":"assistant","content":"回答"})
+    );
+    assert_eq!(value["input"][2]["content"][0]["text"], "追问");
 }
 
 /// 只对外提供固定分类，不在错误里保存模型输出、原始事件或服务端错误信息。

@@ -203,6 +203,13 @@ fn messages<S: Serializer>(request: &Request<'_>, serializer: S) -> Result<S::Ok
     if let Some(content) = request.system {
         seq.serialize_element(&Message::System { content })?;
     }
+    for &(question, answer) in request.dialogue {
+        seq.serialize_element(&Message::User { content: question })?;
+        seq.serialize_element(&Message::Assistant {
+            content: Some(answer),
+            tool_calls: Vec::new(),
+        })?;
+    }
     seq.serialize_element(&Message::User {
         content: request.goal,
     })?;
@@ -240,6 +247,28 @@ fn messages<S: Serializer>(request: &Request<'_>, serializer: S) -> Result<S::Ok
 struct Reply {
     choices: [Choice; 1],
     usage: Option<Usage>,
+}
+
+#[test]
+fn follow_up_preserves_roles_for_chat() {
+    let request = Request {
+        dialogue: &[("第一问", "回答")],
+        goal: "追问",
+        ..Default::default()
+    };
+    let body = Body {
+        model: "local",
+        stream: false,
+        max_tokens: None,
+        messages: request,
+        tools: &[],
+    };
+    assert_eq!(
+        serde_json::to_value(body).unwrap()["messages"],
+        json!([
+            {"role":"user","content":"第一问"}, {"role":"assistant","content":"回答"}, {"role":"user","content":"追问"}
+        ])
+    );
 }
 
 #[derive(Deserialize)]

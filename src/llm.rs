@@ -40,6 +40,9 @@ pub struct Request<'a> {
     /// 可选系统级约束或角色指令；未设置时不序列化，保持默认协议极简。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system: Option<&'a str>,
+    /// 同一会话中已完成的公开问答。使用原生角色，不将旧回答拼进用户指令。
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub dialogue: &'a [(&'a str, &'a str)],
     /// 最近一轮之前的历史，按时间升序。最近一轮单列，允许只压缩其发送视图。
     pub history: &'a [Round],
     pub assistant: Option<&'a str>,
