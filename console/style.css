@@ -31,9 +31,10 @@ button.primary:enabled:hover,#preview:enabled:hover { background:#374cc7; color:
 :focus-visible { outline:2px solid var(--accent); outline-offset:2px }
 #shell { height:100vh; height:100dvh; display:flex; overflow:hidden; isolation:isolate }
 #sidebar,#stats { flex:none; width:260px; background:var(--rail); border-right:1px solid var(--line); display:flex; flex-direction:column; padding:0 16px; z-index:3 }
-.brand { width:34px; height:34px; flex:none; filter:saturate(1.2) }
-.sideTop { height:76px; flex:none; gap:4px; padding-left:3px; font-size:21px; letter-spacing:-.8px }
-.sideTop b { margin-right:auto; font-weight:650 }
+.brand { width:34px; height:34px; flex:none }
+.sideTop { height:76px; flex:none; gap:4px; padding-left:3px }
+.wordmark { width:86px; min-width:0; height:auto; margin:2px auto 0 3px }
+[data-mode=dark] :is(.brand,.wordmark) { filter:brightness(0) invert(1) }
 .sideTop button,#rail,.top,.toolbar { color:var(--dim) }
 #new { flex:none; justify-content:flex-start; padding-left:14px; border-radius:11px; box-shadow:0 2px 4px #384ab119 }
 #rail { width:62px; display:flex; flex-direction:column; padding:19px 0; gap:6px; align-items:center; background:var(--rail); border-right:1px solid var(--line); flex:none }
@@ -69,7 +70,7 @@ button.primary:enabled:hover,#preview:enabled:hover { background:#374cc7; color:
 #work { display:flex; flex-direction:column; flex:1; min-height:0; overflow:auto; align-items:center; gap:12px; padding-bottom:max(20px,env(safe-area-inset-bottom)) }
 #work.start { padding:24px 0 11vh; gap:33px; background:radial-gradient(ellipse 42% 42% at 50% 37%,#6966ed08,transparent) }
 #intro { margin-top:auto; text-align:center; padding:0 12px }
-#bloom { width:128px; aspect-ratio:1; display:block; margin:auto; filter:drop-shadow(0 6px 15px #585bfa19) }
+#bloom { width:132px; height:auto; display:block; margin:auto }
 #intro h1 { font-size:clamp(25px,2.4vw,36px); font-weight:610; letter-spacing:-.7px; line-height:1.45; margin:19px 0 0 }
 .composeWrap { width:min(744px,calc(100% - 48px)); flex:none }
 .start .composeWrap { margin-bottom:auto }

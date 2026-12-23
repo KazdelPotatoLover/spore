@@ -12,7 +12,7 @@ const COMMON: &str = "Connection: close\r\nCache-Control: no-store\r\nX-Content-
 enum Route {
     Page,
     Style,
-    Logo,
+    Logo(&'static str),
     Script,
     ChatScript,
     Preferences,
@@ -70,7 +70,18 @@ fn route(request: &httparse::Request<'_, '_>, session: &Session) -> Route {
     match (request.method, request.path, length.unwrap_or(0)) {
         (Some("GET"), Some("/"), 0) => Route::Page,
         (Some("GET"), Some("/style.css"), 0) => Route::Style,
-        (Some("GET"), Some("/spore.svg"), 0) => Route::Logo,
+        (Some("GET"), Some("/spore.svg" | "/spore-mark.svg"), 0) => {
+            Route::Logo(include_str!("../assets/logo/spore-mark.svg"))
+        }
+        (Some("GET"), Some("/spore-wordmark.svg"), 0) => {
+            Route::Logo(include_str!("../assets/logo/spore-wordmark.svg"))
+        }
+        (Some("GET"), Some("/spore-logo.svg"), 0) => {
+            Route::Logo(include_str!("../assets/logo/spore-logo.svg"))
+        }
+        (Some("GET"), Some("/spore-reversed.svg"), 0) => {
+            Route::Logo(include_str!("../assets/logo/spore-reversed.svg"))
+        }
         (Some("GET"), Some("/app.js"), 0) => Route::Script,
         (Some("GET"), Some("/chat.js"), 0) => Route::ChatScript,
         (Some("GET"), Some("/preferences.js"), 0) => Route::Preferences,
@@ -144,7 +155,7 @@ pub async fn handle(mut socket: TcpStream, session: &Session) -> io::Result<()> 
             ("200 OK", "text/html", include_str!("index.html"))
         }
         Route::Style => ("200 OK", "text/css", include_str!("style.css")),
-        Route::Logo => ("200 OK", "image/svg+xml", include_str!("spore.svg")),
+        Route::Logo(svg) => ("200 OK", "image/svg+xml", svg),
         Route::Script => ("200 OK", "text/javascript", include_str!("app.js")),
         Route::ChatScript => ("200 OK", "text/javascript", include_str!("chat.js")),
         Route::Preferences => ("200 OK", "text/javascript", include_str!("preferences.js")),
@@ -249,6 +260,39 @@ mod tests {
         });
         result.unwrap();
         response
+    }
+
+    #[tokio::test]
+    async fn brand_assets_are_embedded_svg_files() {
+        let s = Session::new("127.0.0.1:7878".into());
+        for (path, svg) in [
+            (
+                "/spore-mark.svg",
+                include_str!("../assets/logo/spore-mark.svg"),
+            ),
+            (
+                "/spore-wordmark.svg",
+                include_str!("../assets/logo/spore-wordmark.svg"),
+            ),
+            (
+                "/spore-logo.svg",
+                include_str!("../assets/logo/spore-logo.svg"),
+            ),
+            (
+                "/spore-reversed.svg",
+                include_str!("../assets/logo/spore-reversed.svg"),
+            ),
+        ] {
+            let response = get(
+                &s,
+                &format!("GET {path} HTTP/1.1\r\nHost: {}\r\n\r\n", s.host),
+            )
+            .await;
+            let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+            assert!(headers.starts_with("HTTP/1.1 200"), "{path}");
+            assert!(headers.contains("Content-Type: image/svg+xml"));
+            assert_eq!(body, svg);
+        }
     }
 
     #[tokio::test]

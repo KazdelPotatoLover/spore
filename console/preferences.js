@@ -4,6 +4,7 @@
 const themeQuery=matchMedia('(prefers-color-scheme: dark)');
 function applyTheme(mode){
   document.documentElement.dataset.mode=mode==='auto'?(themeQuery.matches?'dark':'light'):mode;
+  byId('bloom').src=document.documentElement.dataset.mode==='dark'?'/spore-reversed.svg':'/spore-logo.svg';
   for(const button of document.querySelectorAll('[data-theme]'))button.setAttribute('aria-pressed',String(button.dataset.theme===mode));
 }
 for(const button of document.querySelectorAll('[data-theme]'))button.onclick=()=>{
