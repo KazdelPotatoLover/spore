@@ -5,6 +5,7 @@ use std::time::Instant;
 use super::{Agent, State, StopReason, context};
 use crate::kernel::scheduler::Scheduler;
 use crate::llm::{Model, Request, Round, Turn, gateway};
+use crate::observer::Event;
 use crate::resource::budget::Budget;
 use crate::task::manager::Phase;
 use crate::tool::Tools;
@@ -53,6 +54,11 @@ impl Agent<'_> {
         if self.state != State::Ready {
             return;
         }
+        if let Some(obs) = &self.observer {
+            obs.record(Event::AgentStart {
+                task_id: self.task.id.clone(),
+            });
+        }
         let deadline = self.deadline.into();
         tokio::select! {
             biased;
@@ -61,6 +67,19 @@ impl Agent<'_> {
             result = AssertUnwindSafe(self.drive(model, tools, now, validate, budget)).catch_unwind() => {
                 if result.is_err() { self.state = State::Stopped(StopReason::WorkerFailed); }
             }
+        }
+        if let Some(obs) = &self.observer {
+            let (state, reason) = match &self.state {
+                State::Completed(_) => ("completed".to_owned(), Some("accepted".to_owned())),
+                State::Stopped(r) => ("stopped".to_owned(), Some(format!("{r:?}"))),
+                other => (format!("{other:?}"), None),
+            };
+            obs.record(Event::AgentEnd {
+                task_id: self.task.id.clone(),
+                state,
+                model_calls: self.model_calls,
+                reason,
+            });
         }
         self.history = Vec::new();
         tools.finish().await;
@@ -88,6 +107,7 @@ impl Agent<'_> {
             }
 
             let request = Request {
+                system: self.system.as_deref(),
                 history: &[],
                 assistant: self.latest.assistant.as_deref(),
                 feedback: self.latest.feedback,
@@ -120,8 +140,24 @@ impl Agent<'_> {
                 )
                 .await;
             drop(view);
+            if let Some(obs) = &self.observer {
+                let (ok, tool_calls, error) = match &reply {
+                    Ok(Turn::ToolCalls { calls, .. }) => (true, calls.len(), None),
+                    Ok(Turn::Final { .. }) => (true, 0, None),
+                    Err(err) => (false, 0, Some(format!("{err:?}"))),
+                };
+                obs.record(Event::ModelDone {
+                    task_id: self.task.id.clone(),
+                    round: self.model_calls,
+                    ok,
+                    tool_calls,
+                    billed_tokens: model.billed_tokens(),
+                    error,
+                });
+            }
             let retried = retry_limit.take().is_some();
             let mut assistant = None;
+            let output_limit = self.output_limit;
             self.state = match reply {
                 Err(crate::llm::ModelError::ContextLimit) if !retried => {
                     retry_limit = Some(bytes - 1);
@@ -129,22 +165,34 @@ impl Agent<'_> {
                 }
                 Err(crate::llm::ModelError::ContextLimit) => State::Stopped(StopReason::InputLimit),
                 Err(error) => State::Stopped(StopReason::Model(error)),
-                Ok(Turn::Final { ref text }) if text.len() > context::OUTPUT_BYTES => {
+                Ok(Turn::Final { ref text }) if text.len() > output_limit => {
                     State::Stopped(StopReason::OutputLimit)
                 }
-                Ok(Turn::Final { text }) if validate(&text) => State::Completed(text),
-                Ok(Turn::Final { text }) if self.model_calls < self.max_rounds => {
-                    self.record(Round {
-                        assistant: Some(text.into()),
-                        feedback: Some("候选答案未通过验收，请重新检查。"),
-                        ..Round::default()
-                    });
-                    State::Ready
+                Ok(Turn::Final { text }) => {
+                    let accepted = validate(&text);
+                    if let Some(obs) = &self.observer {
+                        obs.record(Event::Candidate {
+                            task_id: self.task.id.clone(),
+                            round: self.model_calls,
+                            accepted,
+                        });
+                    }
+                    if accepted {
+                        State::Completed(text)
+                    } else if self.model_calls < self.max_rounds {
+                        self.record(Round {
+                            assistant: Some(text.into()),
+                            feedback: Some("候选答案未通过验收，请重新检查。"),
+                            ..Round::default()
+                        });
+                        State::Ready
+                    } else {
+                        State::Stopped(StopReason::RejectedAnswer)
+                    }
                 }
-                Ok(Turn::Final { .. }) => State::Stopped(StopReason::RejectedAnswer),
                 Ok(Turn::ToolCalls { calls, text }) => {
                     let remaining =
-                        context::OUTPUT_BYTES.saturating_sub(text.as_ref().map_or(0, String::len));
+                        output_limit.saturating_sub(text.as_ref().map_or(0, String::len));
                     if calls.is_empty()
                         || calls.len() > 8
                         || !context::fits(&calls, remaining)
@@ -167,12 +215,27 @@ impl Agent<'_> {
                     self.state = State::Stopped(StopReason::Deadline);
                     break;
                 }
+                let started = Instant::now();
                 let results = scheduler
                     .wait(
                         Phase::WaitingTools,
                         crate::tool::executor::batch(tools, calls, &budget.tools),
                     )
                     .await;
+                if let Some(obs) = &self.observer {
+                    let elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+                    for (call, res) in calls.iter().zip(&results) {
+                        obs.record(Event::ToolDone {
+                            task_id: self.task.id.clone(),
+                            round: self.model_calls,
+                            call_id: call.id.clone(),
+                            tool: call.name.clone(),
+                            ok: res.outcome.is_ok(),
+                            error: res.outcome.as_ref().err().map(|e| format!("{e:?}")),
+                            elapsed_ms,
+                        });
+                    }
+                }
                 if !self.complete_batch(self.model_calls, results) {
                     self.state = State::Stopped(StopReason::MismatchedResult);
                 } else {

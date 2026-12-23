@@ -7,6 +7,7 @@ use serde_json::Value;
 pub(super) const INPUT_BYTES: usize = 64 * 1024;
 pub(super) const MAX_INPUT_BYTES: usize = 256 * 1024;
 pub(super) const OUTPUT_BYTES: usize = 8192;
+pub(super) const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 
 /// 按内部 JSON 字节计量，不为计算长度再复制整份消息。
 struct Remaining(usize);
@@ -34,14 +35,19 @@ pub(super) fn encoded_len(value: &impl serde::Serialize) -> Option<usize> {
     Some(usize::MAX - counter.0)
 }
 
-pub(super) fn limit_result(result: &mut ToolResult) {
+pub(super) fn limit_result_with(result: &mut ToolResult, limit: usize) {
     if result
         .outcome
         .as_ref()
-        .is_ok_and(|value| !fits(value, OUTPUT_BYTES))
+        .is_ok_and(|value| !fits(value, limit))
     {
         result.outcome = Err(ToolError::OutputLimit);
     }
+}
+
+#[cfg(test)]
+pub(super) fn limit_result(result: &mut ToolResult) {
+    limit_result_with(result, OUTPUT_BYTES);
 }
 #[test]
 fn result_limit_keeps_the_id_and_counts_encoded_bytes() {

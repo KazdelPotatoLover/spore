@@ -128,6 +128,9 @@ fn definitions<S: Serializer>(tools: &[ToolSpec], serializer: S) -> Result<S::Ok
 #[derive(Serialize)]
 #[serde(tag = "role", rename_all = "snake_case")]
 enum Message<'a> {
+    System {
+        content: &'a str,
+    },
     User {
         content: &'a str,
     },
@@ -164,6 +167,9 @@ fn result_content(result: &ToolResult) -> String {
 /// 逐条写入 reqwest 的发送缓冲；仅当前批次需要转换协议中的 JSON 字符串。
 fn messages<S: Serializer>(request: &Request<'_>, serializer: S) -> Result<S::Ok, S::Error> {
     let mut seq = serializer.serialize_seq(None)?;
+    if let Some(content) = request.system {
+        seq.serialize_element(&Message::System { content })?;
+    }
     seq.serialize_element(&Message::User {
         content: request.goal,
     })?;

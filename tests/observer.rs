@@ -1,0 +1,124 @@
+//! 验证可选系统指令在 Chat/Responses 协议中的透传，以及轻量事件观测器。
+use serde_json::{Value, json};
+use spore::agent::{Agent, State, Task};
+use spore::llm::openai::OpenAi;
+use spore::observer::{Event, VecObserver};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+async fn read_http_json(listener: &TcpListener) -> (tokio::net::TcpStream, Value) {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        let n = socket.read(&mut chunk).await.unwrap();
+        assert!(n > 0);
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..header_end]);
+    let len = head
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    while buf.len() < header_end + len {
+        let n = socket.read(&mut chunk).await.unwrap();
+        assert!(n > 0);
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let body: Value = serde_json::from_slice(&buf[header_end..header_end + len]).unwrap();
+    (socket, body)
+}
+
+async fn write_http_json(mut socket: tokio::net::TcpStream, body: &Value) {
+    let bytes = serde_json::to_vec(body).unwrap();
+    let resp = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        bytes.len()
+    );
+    socket.write_all(resp.as_bytes()).await.unwrap();
+    socket.write_all(&bytes).await.unwrap();
+}
+
+#[tokio::test]
+async fn system_prompt_and_observer_work_for_chat_and_responses() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    // 1. Chat Completions 携带 system 消息
+    let chat_srv = async {
+        let (sock, body) = read_http_json(&listener).await;
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["messages"][0]["content"], "保持简洁");
+        assert_eq!(body["messages"][1]["role"], "user");
+        write_http_json(
+            sock,
+            &json!({
+                "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 2}
+            }),
+        )
+        .await;
+    };
+    let mut model = OpenAi::new(&format!("http://{addr}/v1/chat/completions"), "m").unwrap();
+    let mut tools = spore::tool::FixtureTools::default();
+    let task = Task {
+        id: "t-sys".into(),
+        goal: "回答 ok".into(),
+    };
+    let observer = Arc::new(VecObserver::default());
+    let mut agent = Agent::new(&task, 2, Instant::now() + Duration::from_secs(5));
+    agent.set_system("保持简洁");
+    agent.set_observer(observer.clone());
+    tokio::join!(
+        agent.run(&mut model, &mut tools, Instant::now, |s| s == "ok"),
+        chat_srv
+    );
+    assert_eq!(agent.state(), &State::Completed("ok".into()));
+    let events = observer.snapshot();
+    assert!(events.iter().any(|e| matches!(e, Event::AgentStart { .. })));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::ModelDone {
+            billed_tokens: Some(12),
+            ..
+        }
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::AgentEnd { state, .. } if state == "completed"
+    )));
+
+    // 2. Responses API 携带 instructions
+    let resp_srv = async {
+        let (sock, body) = read_http_json(&listener).await;
+        assert_eq!(body["instructions"], "只输出数字");
+        write_http_json(
+            sock,
+            &json!({
+                "status": "completed",
+                "output": [{"type": "message", "role": "assistant", "status": "completed",
+                    "content": [{"type": "output_text", "text": "7"}]}],
+                "usage": {"input_tokens": 8, "output_tokens": 1}
+            }),
+        )
+        .await;
+    };
+    let mut resp_model = OpenAi::new(&format!("http://{addr}/v1/responses"), "m").unwrap();
+    let mut agent2 = Agent::new(&task, 2, Instant::now() + Duration::from_secs(5));
+    agent2.set_system("只输出数字");
+    tokio::join!(
+        agent2.run(&mut resp_model, &mut tools, Instant::now, |s| s == "7"),
+        resp_srv
+    );
+    assert_eq!(agent2.state(), &State::Completed("7".into()));
+}

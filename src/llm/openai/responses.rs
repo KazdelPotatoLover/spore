@@ -11,6 +11,8 @@ struct Body<'a> {
     stream: bool,
     store: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    instructions: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     max_output_tokens: Option<u64>,
     #[serde(serialize_with = "input")]
     input: Request<'a>,
@@ -47,6 +49,7 @@ pub(super) fn post(
         model: &model.model,
         stream: true,
         store: false,
+        instructions: request.system,
         max_output_tokens: model.output_limit,
         input: request,
         tools: request.tools,

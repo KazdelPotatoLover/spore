@@ -1,8 +1,10 @@
+use std::sync::Arc;
 use std::time::Instant;
 
 use serde::Deserialize;
 
 use crate::llm::{Exchange, ModelError, Round};
+use crate::observer::Observer;
 use crate::tool::{ToolCall, ToolResult};
 
 mod context;
@@ -42,11 +44,14 @@ pub enum StopReason {
 /// 每个任务独占会话。只在产生下一轮时移交上一轮，不复制题面或历史。
 pub struct Agent<'a> {
     task: &'a Task,
+    system: Option<Box<str>>,
     state: State,
     history: Vec<Round>,
     latest: Round,
     input_limit: usize,
+    output_limit: usize,
     summarize: fn(&serde_json::Value) -> Option<String>,
+    observer: Option<Arc<dyn Observer>>,
     repeats: u8,
     model_calls: usize,
     max_rounds: usize,
@@ -57,16 +62,35 @@ impl<'a> Agent<'a> {
     pub fn new(task: &'a Task, max_rounds: usize, deadline: Instant) -> Self {
         Self {
             task,
+            system: None,
             state: State::Ready,
             history: Vec::new(),
             latest: Round::default(),
             input_limit: context::INPUT_BYTES,
+            output_limit: context::OUTPUT_BYTES,
             summarize: |_| None,
+            observer: None,
             repeats: 0,
             model_calls: 0,
             max_rounds,
             deadline,
         }
+    }
+
+    /// 设置可选的系统级指令，由模型适配器作为 system/instructions 发送。
+    pub fn set_system(&mut self, prompt: impl Into<Box<str>>) {
+        let prompt = prompt.into();
+        self.system = (!prompt.trim().is_empty()).then_some(prompt);
+    }
+
+    /// 设置单次模型输出（候选文本或工具调用批次）及单个工具结果的内部 JSON 字节上限。
+    pub fn set_output_limit(&mut self, bytes: usize) {
+        self.output_limit = bytes.clamp(1024, context::MAX_OUTPUT_BYTES);
+    }
+
+    /// 挂载轻量运行事件观测器，未设置时零额外开销。
+    pub fn set_observer(&mut self, observer: Arc<dyn Observer>) {
+        self.observer = Some(observer);
     }
 
     pub fn state(&self) -> &State {
@@ -119,7 +143,7 @@ impl<'a> Agent<'a> {
             return false;
         }
         for result in &mut results {
-            context::limit_result(result);
+            context::limit_result_with(result, self.output_limit);
         }
         let repeated = calls.len() == self.latest.exchanges.len()
             && calls.iter().zip(&results).zip(&self.latest.exchanges).all(
