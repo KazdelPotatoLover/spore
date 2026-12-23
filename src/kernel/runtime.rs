@@ -12,6 +12,8 @@ pub enum Admission {
 }
 
 pub struct Runtime {
+    #[cfg(feature = "console")]
+    pub monitor: super::monitor::Monitor,
     pub(crate) budget: Budget,
     max_agents: u32,
     max_tools: u32,
@@ -32,6 +34,8 @@ impl Runtime {
             return Err("并发额度必须为正且不超过信号量上限");
         }
         Ok(Self {
+            #[cfg(feature = "console")]
+            monitor: super::monitor::Monitor::default(),
             budget: Budget::new(agents, execution, models, tools),
             max_agents: agents.try_into().map_err(|_| "存续名额超过可核算上限")?,
             max_tools: tools.try_into().map_err(|_| "工具名额超过可核算上限")?,
@@ -86,16 +90,21 @@ impl Runtime {
         validate: impl Fn(&str) -> bool,
     ) -> Result<(), Admission> {
         let _active = self.admit()?;
-        agent
-            .run_with(
-                model,
-                tools,
-                Instant::now,
-                validate,
-                self.cancelled(),
-                &self.budget,
-            )
-            .await;
+        #[cfg(feature = "console")]
+        if !matches!(agent.state(), crate::agent::State::Ready) {
+            return Ok(());
+        }
+        let run = agent.run_with(
+            model,
+            tools,
+            Instant::now,
+            validate,
+            self.cancelled(),
+            &self.budget,
+        );
+        #[cfg(feature = "console")]
+        let run = self.monitor.track(run, None);
+        run.await;
         Ok(())
     }
 }

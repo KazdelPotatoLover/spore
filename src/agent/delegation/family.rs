@@ -112,6 +112,8 @@ where
                     tools,
                     self.child_limits,
                 );
+                #[cfg(feature = "console")]
+                let run = self.rt.monitor.track(run, crate::kernel::monitor::parent());
                 tokio::spawn(run);
             }
             return Ok(json!({"child_id":id}));

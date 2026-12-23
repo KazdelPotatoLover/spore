@@ -9,12 +9,26 @@ pub(crate) async fn batch(
     permits: &std::sync::Arc<tokio::sync::Semaphore>,
 ) -> Vec<ToolResult> {
     let invoke = |call| async move {
+        let call: &ToolCall = call;
         let permit = permits
             .clone()
             .acquire_owned()
             .await
             .expect("运行时持有工具池");
-        tools.invoke_permitted(call, permit).await
+        #[cfg(feature = "console")]
+        let event = crate::kernel::monitor::tool_started(
+            tools
+                .definitions()
+                .iter()
+                .find(|def| def.name == call.name)
+                .map_or("未授权工具", |def| def.name),
+        );
+        let result = tools.invoke_permitted(call, permit).await;
+        #[cfg(feature = "console")]
+        if let Some(id) = event {
+            crate::kernel::monitor::tool_finished(id, result.outcome.is_ok());
+        }
+        result
     };
     let mut results = Vec::with_capacity(calls.len());
     while let Some(first) = calls.first() {

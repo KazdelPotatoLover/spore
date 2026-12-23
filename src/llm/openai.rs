@@ -401,6 +401,8 @@ impl Model for OpenAi {
                 .checked_add(tokens)
                 .ok_or(ModelError::Protocol)?;
             self.reported += 1;
+            #[cfg(feature = "console")]
+            crate::kernel::monitor::usage(tokens);
         }
         turn.ok_or(ModelError::Protocol)
     }

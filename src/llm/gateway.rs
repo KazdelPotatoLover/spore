@@ -93,10 +93,14 @@ pub(crate) async fn request(
         let result = {
             let _permit = slots.acquire().await.expect("运行时持有模型池");
             *calls += 1;
+            #[cfg(feature = "console")]
+            crate::kernel::monitor::phase("model");
             timeout(model.request_timeout(), model.respond(input))
                 .await
                 .unwrap_or(Err(ModelError::Timeout))
         };
+        #[cfg(feature = "console")]
+        crate::kernel::monitor::phase("ready");
         if attempt == 3
             || *calls >= max_calls
             || !matches!(
@@ -112,7 +116,11 @@ pub(crate) async fn request(
             .subsec_nanos()
             % 50;
         let delay = Duration::from_millis((100 << (attempt - 1)) + u64::from(jitter));
+        #[cfg(feature = "console")]
+        crate::kernel::monitor::phase("backoff");
         sleep(delay.max(model.retry_after().unwrap_or_default())).await;
+        #[cfg(feature = "console")]
+        crate::kernel::monitor::phase("queued");
         attempt += 1;
     }
 }

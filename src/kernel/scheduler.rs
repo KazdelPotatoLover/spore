@@ -39,6 +39,8 @@ impl<'a> Scheduler<'a> {
                         .await
                         .expect("运行时持有执行池"),
                 );
+                #[cfg(feature = "console")]
+                super::monitor::phase("running");
                 return;
             }
         }
@@ -49,6 +51,8 @@ impl<'a> Scheduler<'a> {
         self.slot = None;
         tokio::task::yield_now().await;
         let result = work.await;
+        #[cfg(feature = "console")]
+        super::monitor::phase("ready");
         self.tx.try_send(done).expect("单一操作独占完成位置");
         self.resume().await;
         result

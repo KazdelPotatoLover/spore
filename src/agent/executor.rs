@@ -82,7 +82,15 @@ impl Agent<'_> {
             });
         }
         self.history = Vec::new();
+        #[cfg(feature = "console")]
+        crate::kernel::monitor::phase("closing");
         tools.finish().await;
+        #[cfg(feature = "console")]
+        crate::kernel::monitor::phase(match self.state {
+            State::Completed(_) => "done",
+            State::Stopped(StopReason::Cancelled) => "cancelled",
+            _ => "failed",
+        });
     }
 
     /// 每次派发前读取注入的时钟，候选答案由调用方验收。
@@ -128,6 +136,8 @@ impl Agent<'_> {
                 break;
             };
             self.state = State::WaitingForModel;
+            #[cfg(feature = "console")]
+            crate::kernel::monitor::phase("queued");
             let reply = scheduler
                 .wait(
                     Phase::WaitingModel,
@@ -212,6 +222,12 @@ impl Agent<'_> {
 
             if let State::WaitingForTool(calls) = &self.state {
                 tools.begin_round(&self.task.id, self.model_calls);
+                #[cfg(feature = "console")]
+                crate::kernel::monitor::phase(if calls.iter().any(|c| c.name == "agent_wait") {
+                    "child"
+                } else {
+                    "tool"
+                });
                 if now() >= self.deadline {
                     self.state = State::Stopped(StopReason::Deadline);
                     break;
