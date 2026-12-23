@@ -24,6 +24,7 @@ pub struct Registry<'a> {
     project: bool,
     root: PathBuf,
     reads: AtomicUsize,
+    read_page_limit: usize,
     allowed: Allow<'a>,
     specs: Vec<ToolSpec>,
     write_enabled: bool,
@@ -45,6 +46,7 @@ impl<'a> Registry<'a> {
             project: false,
             root,
             reads: AtomicUsize::new(0),
+            read_page_limit: native::DEFAULT_PAGE_SIZE,
             allowed: Allow::Borrowed(allowed),
             specs,
             write_enabled: false,
@@ -72,6 +74,7 @@ impl<'a> Registry<'a> {
             project: false,
             root,
             reads: AtomicUsize::new(0),
+            read_page_limit: native::DEFAULT_PAGE_SIZE,
             allowed: allow,
             specs,
             write_enabled: false,
@@ -86,6 +89,15 @@ impl<'a> Registry<'a> {
     pub(crate) fn project_privacy(mut self, enabled: bool) -> Self {
         self.project = enabled;
         self
+    }
+
+    /// 调整 `read_text` 单页字节上限（默认 1024，最高 4096），减少读取源码或日志的轮次开销。
+    pub fn set_read_page_limit(&mut self, max_bytes: usize) {
+        let limit = max_bytes.clamp(1, native::MAX_PAGE_SIZE);
+        self.read_page_limit = limit;
+        if let Some(slot) = self.specs.iter_mut().find(|s| s.name == "read_text") {
+            *slot = native::read_spec(limit);
+        }
     }
 
     /// 成功的原生文件读取次数，不含被拒绝的调用。
@@ -201,10 +213,11 @@ impl<'a> Registry<'a> {
         .map_err(|_| ToolError::InvalidArguments)?;
         let root = self.root.clone();
         let project = cfg!(feature = "console") && self.project;
+        let read_page_limit = self.read_page_limit;
         let value = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             match operation {
-                Operation::Read(args) => native::read(&root, args, project),
+                Operation::Read(args) => native::read(&root, args, project, read_page_limit),
                 Operation::Find(args) => args.run(&root, project),
                 Operation::Write(args) => native::write::write(&root, args),
             }

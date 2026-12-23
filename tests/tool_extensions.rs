@@ -127,6 +127,29 @@ async fn write_text_and_exec_spillover_preserve_boundaries_and_artifacts() {
         .await;
     assert_eq!(timed_out.outcome, Err(ToolError::Timeout));
     assert_eq!(permits.available_permits(), 1);
+
+    // 验证可配置 read_text 4 KiB 单页读取上限
+    reg.set_read_page_limit(4096);
+    fs::write(dir.path().join("big.txt"), "x".repeat(5000)).unwrap();
+    let page = reg
+        .invoke(&ToolCall {
+            id: "r4k".into(),
+            name: "read_text".into(),
+            arguments: json!({"path": "big.txt"}),
+        })
+        .await
+        .outcome
+        .unwrap();
+    assert_eq!(page["text"].as_str().unwrap().len(), 4096);
+    assert_eq!(page["truncated"], true);
+    let too_big = reg
+        .invoke(&ToolCall {
+            id: "r4k2".into(),
+            name: "read_text".into(),
+            arguments: json!({"path": "big.txt", "limit": 4097}),
+        })
+        .await;
+    assert_eq!(too_big.outcome, Err(ToolError::InvalidArguments));
 }
 
 #[tokio::test]

@@ -8,6 +8,26 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
+pub(super) const DEFAULT_PAGE_SIZE: usize = 1024;
+pub(super) const MAX_PAGE_SIZE: usize = 4096;
+
+pub(super) fn read_spec(max_bytes: usize) -> ToolSpec {
+    let limit = max_bytes.clamp(1, MAX_PAGE_SIZE);
+    if limit == DEFAULT_PAGE_SIZE {
+        return CATALOG[0].clone();
+    }
+    ToolSpec::new(ToolDefinition {
+        name: "read_text",
+        description: "读取任务目录内 UTF-8 文本。offset 为字节偏移，默认 0；单页上限由运行时配置（最大 4096 字节），截断时用 next_offset 续读。",
+        parameters: json!({
+            "type":"object","properties":{
+                "path":{"type":"string"},"offset":{"type":"integer","minimum":0},
+                "limit":{"type":"integer","minimum":1,"maximum":limit}
+            },"required":["path"],"additionalProperties":false
+        }),
+    })
+}
+
 pub(super) static CATALOG: LazyLock<[ToolSpec; 2]> = LazyLock::new(|| {
     [
         ToolSpec::new(ToolDefinition {
@@ -79,16 +99,18 @@ pub(super) struct ReadText {
     path: PathBuf,
     #[serde(default)]
     offset: u64,
-    #[serde(default = "page_size")]
-    limit: usize,
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
-fn page_size() -> usize {
-    1024
-}
-
-pub(super) fn read(root: &Path, args: ReadText, project: bool) -> Result<Value, ToolError> {
-    if !(1..=page_size()).contains(&args.limit) || args.offset > i64::MAX as u64 {
+pub(super) fn read(
+    root: &Path,
+    args: ReadText,
+    project: bool,
+    max_page: usize,
+) -> Result<Value, ToolError> {
+    let limit = args.limit.unwrap_or(max_page);
+    if !(1..=max_page).contains(&limit) || args.offset > i64::MAX as u64 {
         return Err(ToolError::InvalidArguments);
     }
     let path = resolve(root, &args.path, project)?;
@@ -100,12 +122,12 @@ pub(super) fn read(root: &Path, args: ReadText, project: bool) -> Result<Value, 
         file.seek(SeekFrom::Start(args.offset))
             .map_err(|_| ToolError::Io)?;
     }
-    let mut buf = Vec::with_capacity(args.limit + 1);
-    file.take(args.limit as u64 + 1)
+    let mut buf = Vec::with_capacity(limit + 1);
+    file.take(limit as u64 + 1)
         .read_to_end(&mut buf)
         .map_err(|_| ToolError::Io)?;
-    let truncated = buf.len() > args.limit;
-    buf.truncate(args.limit);
+    let truncated = buf.len() > limit;
+    buf.truncate(limit);
     // 分页只回退尾部不完整的字符；页首不对齐或整页放不下一个字符时拒绝，避免原地循环。
     if let Err(e) = std::str::from_utf8(&buf) {
         if !truncated || e.error_len().is_some() || e.valid_up_to() == 0 {
