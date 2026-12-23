@@ -21,6 +21,7 @@ impl Allow<'_> {
 
 /// 每个任务只保留获准工具的共享句柄。目录、计数与权限仍然隔离。
 pub struct Registry<'a> {
+    project: bool,
     root: PathBuf,
     reads: AtomicUsize,
     allowed: Allow<'a>,
@@ -41,6 +42,7 @@ impl<'a> Registry<'a> {
             .cloned()
             .collect();
         Ok(Self {
+            project: false,
             root,
             reads: AtomicUsize::new(0),
             allowed: Allow::Borrowed(allowed),
@@ -67,6 +69,7 @@ impl<'a> Registry<'a> {
             .cloned()
             .collect();
         Ok(Registry {
+            project: false,
             root,
             reads: AtomicUsize::new(0),
             allowed: allow,
@@ -77,6 +80,12 @@ impl<'a> Registry<'a> {
             #[cfg(unix)]
             scripts: Default::default(),
         })
+    }
+
+    #[cfg(feature = "console")]
+    pub(crate) fn project_privacy(mut self, enabled: bool) -> Self {
+        self.project = enabled;
+        self
     }
 
     /// 成功的原生文件读取次数，不含被拒绝的调用。
@@ -191,11 +200,12 @@ impl<'a> Registry<'a> {
         }
         .map_err(|_| ToolError::InvalidArguments)?;
         let root = self.root.clone();
+        let project = cfg!(feature = "console") && self.project;
         let value = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             match operation {
-                Operation::Read(args) => native::read(&root, args),
-                Operation::Find(args) => args.run(&root),
+                Operation::Read(args) => native::read(&root, args, project),
+                Operation::Find(args) => args.run(&root, project),
                 Operation::Write(args) => native::write::write(&root, args),
             }
         })

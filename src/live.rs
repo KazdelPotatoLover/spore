@@ -28,6 +28,9 @@ pub struct Report {
 #[derive(Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[cfg(feature = "console")]
+    #[serde(skip)]
+    project: bool,
     endpoint: String,
     model: String,
     workspace: PathBuf,
@@ -42,6 +45,35 @@ fn read_only() -> Vec<String> {
 }
 
 impl Config {
+    /// 本地工作台已确认的单次装配；仍复用原有工具与额度检查。
+    #[cfg(feature = "console")]
+    pub fn workbench(
+        endpoint: &str,
+        model: &str,
+        workspace: PathBuf,
+        tools: Vec<String>,
+        calls: usize,
+        output: u64,
+    ) -> Result<Self, &'static str> {
+        if !(1..=24).contains(&calls)
+            || !(1..=2048).contains(&output)
+            || tools
+                .iter()
+                .any(|t| !matches!(t.as_str(), "find" | "read_text"))
+        {
+            return Err("工作台工具或预算无效");
+        }
+        Ok(Self {
+            project: true,
+            endpoint: endpoint.into(),
+            model: model.into(),
+            workspace,
+            tools,
+            max_calls: calls,
+            max_output_tokens: output,
+        })
+    }
+
     pub fn load(path: &Path) -> Result<Self, &'static str> {
         let mut config: Config = toml::from_str(&read_config(path)?).map_err(
             |_| "检查单题配置字段 endpoint、model、workspace、tools、max_calls、max_output_tokens",
@@ -136,6 +168,8 @@ impl Config {
         }
         let allowed = |name: &str| self.tools.iter().any(|n| n == name);
         let tools = Registry::new(&self.workspace, &allowed).map_err(|_| "无法打开单题工作目录")?;
+        #[cfg(feature = "console")]
+        let tools = tools.project_privacy(self.project);
         model.set_output_limit(self.max_output_tokens);
         let task = Task {
             id: "single".into(),

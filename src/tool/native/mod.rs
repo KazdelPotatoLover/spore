@@ -35,7 +35,29 @@ pub(super) static CATALOG: LazyLock<[ToolSpec; 2]> = LazyLock::new(|| {
     ]
 });
 
-fn resolve(root: &Path, path: &Path) -> Result<PathBuf, ToolError> {
+// 项目为交互授权的资料目录。列表、正文检索和直接读取使用同一份排除规则。
+fn private(path: &Path) -> bool {
+    path.components().any(|part| {
+        let Component::Normal(name) = part else {
+            return false;
+        };
+        let name = name.to_string_lossy().to_ascii_lowercase();
+        name.starts_with('.')
+            || matches!(
+                name.as_str(),
+                "id_rsa"
+                    | "id_ed25519"
+                    | "credentials"
+                    | "credentials.json"
+                    | "secrets.json"
+                    | "workbench.sqlite3"
+            )
+            || [".key", ".pem", ".p12", ".pfx"]
+                .iter()
+                .any(|s| name.ends_with(s))
+    })
+}
+fn resolve(root: &Path, path: &Path, project: bool) -> Result<PathBuf, ToolError> {
     if path
         .components()
         .any(|p| !matches!(p, Component::Normal(_) | Component::CurDir))
@@ -43,7 +65,9 @@ fn resolve(root: &Path, path: &Path) -> Result<PathBuf, ToolError> {
         return Err(ToolError::Denied);
     }
     let file = root.join(path).canonicalize().map_err(|_| ToolError::Io)?;
-    if !file.starts_with(root) {
+    if !file.starts_with(root)
+        || (project && (private(path) || private(file.strip_prefix(root).unwrap())))
+    {
         return Err(ToolError::Denied);
     }
     Ok(file)
@@ -63,11 +87,11 @@ fn page_size() -> usize {
     1024
 }
 
-pub(super) fn read(root: &Path, args: ReadText) -> Result<Value, ToolError> {
+pub(super) fn read(root: &Path, args: ReadText, project: bool) -> Result<Value, ToolError> {
     if !(1..=page_size()).contains(&args.limit) || args.offset > i64::MAX as u64 {
         return Err(ToolError::InvalidArguments);
     }
-    let path = resolve(root, &args.path)?;
+    let path = resolve(root, &args.path, project)?;
     if !path.is_file() {
         return Err(ToolError::Denied);
     }
@@ -96,4 +120,25 @@ pub(super) fn read(root: &Path, args: ReadText) -> Result<Value, ToolError> {
     }
     result["text"] = Value::String(text);
     Ok(result)
+}
+
+#[cfg(all(test, feature = "console"))]
+#[test]
+fn project_filters_direct_and_recursive_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("notes")).unwrap();
+    for file in [
+        "notes/.env.local",
+        "notes/key.pem",
+        "notes/credentials.json",
+    ] {
+        std::fs::write(root.join(file), "fixture").unwrap();
+        assert!(resolve(&root, Path::new(file), true).is_err());
+    }
+    std::fs::write(root.join("notes/a.txt"), "fixture").unwrap();
+    let search: Find = serde_json::from_value(json!({"content":"fixture"})).unwrap();
+    let result = search.run(&root, true).unwrap();
+    assert_eq!(result["matches"].as_array().unwrap().len(), 1);
+    assert_eq!(result["matches"][0]["path"], "notes/a.txt");
 }

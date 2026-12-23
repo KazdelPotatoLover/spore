@@ -22,6 +22,7 @@ fn default_limit() -> usize {
 }
 
 struct Scan<'a> {
+    project: bool,
     root: &'a Path,
     query: &'a Find,
     remaining: usize,
@@ -32,7 +33,7 @@ struct Scan<'a> {
 }
 
 impl Find {
-    pub(crate) fn run(self, root: &Path) -> Result<Value, ToolError> {
+    pub(crate) fn run(self, root: &Path, project: bool) -> Result<Value, ToolError> {
         if !(1..=16).contains(&self.limit)
             || [&self.pattern, &self.content]
                 .into_iter()
@@ -41,8 +42,9 @@ impl Find {
         {
             return Err(ToolError::InvalidArguments);
         }
-        let dir = resolve(root, &self.path)?;
+        let dir = resolve(root, &self.path, project)?;
         let mut scan = Scan {
+            project,
             root,
             query: &self,
             remaining: 256,
@@ -76,6 +78,9 @@ impl Scan<'_> {
                 continue;
             }
             let path = entry.path();
+            if self.project && super::private(Path::new(&entry.file_name())) {
+                continue;
+            }
             if kind.is_dir() && (q.pattern.is_some() || q.content.is_some()) {
                 if depth < 4 {
                     self.visit(&path, depth + 1)?;
