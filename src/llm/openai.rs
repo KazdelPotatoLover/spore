@@ -36,15 +36,17 @@ pub struct OpenAi {
     tokens: u64,
     retry_after: Option<Duration>,
     output_limit: Option<u64>,
+    timeout: Duration,
 }
 
 impl OpenAi {
     pub fn new(endpoint: &str, model: &str) -> Result<Self, ModelError> {
+        let timeout = Duration::from_secs(30);
         let url = Url::parse(endpoint).map_err(|_| ModelError::InvalidRequest)?;
         let client = Client::builder()
             .no_proxy()
             .redirect(redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
+            .timeout(timeout)
             .build()?;
         Ok(Self {
             client,
@@ -57,13 +59,44 @@ impl OpenAi {
             tokens: 0,
             retry_after: None,
             output_limit: None,
+            timeout,
         })
     }
 
+    /// 配置单次 HTTP 模型请求超时（范围 1–300 秒），适配较慢的推理模型。
+    pub fn with_timeout(mut self, timeout: Duration) -> Result<Self, ModelError> {
+        if timeout.is_zero() || timeout > Duration::from_secs(300) {
+            return Err(ModelError::InvalidRequest);
+        }
+        self.client = Client::builder()
+            .no_proxy()
+            .redirect(redirect::Policy::none())
+            .timeout(timeout)
+            .build()?;
+        self.timeout = timeout;
+        Ok(self)
+    }
+
     /// 凭证只用于当前端点。明文 HTTP 仅允许本地回环夹具。
-    pub fn with_api_key(mut self, key: &str) -> Result<Self, ModelError> {
+    pub fn with_api_key(self, key: &str) -> Result<Self, ModelError> {
+        self.with_api_key_inner(key, false)
+    }
+
+    /// 仅在受控内网或隔离沙箱网关明确要求明文 HTTP 时由调用方显式启用。
+    pub fn with_api_key_over_trusted_http(self, key: &str) -> Result<Self, ModelError> {
+        self.with_api_key_inner(key, true)
+    }
+
+    fn with_api_key_inner(
+        mut self,
+        key: &str,
+        allow_trusted_http: bool,
+    ) -> Result<Self, ModelError> {
         let local = self.url.scheme() == "http" && self.url.host_str() == Some("127.0.0.1");
-        if !(self.url.scheme() == "https" || local)
+        let scheme_ok = self.url.scheme() == "https"
+            || local
+            || (allow_trusted_http && self.url.scheme() == "http");
+        if !scheme_ok
             || !self.url.username().is_empty()
             || self.url.password().is_some()
             || self.url.query().is_some()
@@ -271,6 +304,9 @@ impl Model for OpenAi {
     }
     fn retry_after(&self) -> Option<Duration> {
         self.retry_after
+    }
+    fn request_timeout(&self) -> Duration {
+        self.timeout
     }
 
     async fn respond(&mut self, request: Request<'_>) -> Result<Turn, ModelError> {

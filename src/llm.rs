@@ -58,6 +58,9 @@ pub trait Model {
     fn retry_after(&self) -> Option<std::time::Duration> {
         None
     }
+    fn request_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(30)
+    }
     fn respond(
         &mut self,
         request: Request<'_>,

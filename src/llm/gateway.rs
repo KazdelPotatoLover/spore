@@ -69,6 +69,9 @@ impl<M: Model + Send> Model for Route<'_, M> {
     fn retry_after(&self) -> Option<std::time::Duration> {
         self.client.retry_after()
     }
+    fn request_timeout(&self) -> std::time::Duration {
+        self.client.request_timeout()
+    }
     async fn respond(&mut self, request: Request<'_>) -> Result<Turn, ModelError> {
         let _slot = self.group.acquire().await?;
         self.client.respond(request).await
@@ -90,7 +93,7 @@ pub(crate) async fn request(
         let result = {
             let _permit = slots.acquire().await.expect("运行时持有模型池");
             *calls += 1;
-            timeout(Duration::from_secs(30), model.respond(input))
+            timeout(model.request_timeout(), model.respond(input))
                 .await
                 .unwrap_or(Err(ModelError::Timeout))
         };

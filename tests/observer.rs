@@ -121,4 +121,18 @@ async fn system_prompt_and_observer_work_for_chat_and_responses() {
         resp_srv
     );
     assert_eq!(agent2.state(), &State::Completed("7".into()));
+
+    // 3. 验证显式可信 HTTP 网关与可配超时参数校验
+    let trusted = OpenAi::new("http://api.example.internal/v1/chat/completions", "m")
+        .unwrap()
+        .with_timeout(Duration::from_secs(90))
+        .unwrap();
+    assert!(trusted.clone().with_api_key("sk-test").is_err());
+    assert!(trusted.with_api_key_over_trusted_http("sk-test").is_ok());
+    assert!(
+        OpenAi::new("https://api.example.com/v1/responses", "m")
+            .unwrap()
+            .with_timeout(Duration::from_secs(0))
+            .is_err()
+    );
 }
