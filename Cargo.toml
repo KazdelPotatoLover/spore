@@ -30,4 +30,5 @@ tempfile = "3"
 rustix = { version = "1", features = ["process", "fs"] }
 
 [dev-dependencies]
+getrandom = "0.4"
 tokio = { version = "1", features = ["net", "test-util"] }
