@@ -1,6 +1,6 @@
 use std::cmp::Reverse;
 
-#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Score {
     pub net: i64,
     pub last_correct_ms: Option<u64>,

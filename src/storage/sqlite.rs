@@ -1,8 +1,36 @@
 //! 一个 Store 对应一条写连接，事务内不等待网络或模型。
 use super::workspace::free;
-use rusqlite::{Connection, Result, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, Result, TransactionBehavior, params};
+use serde::Serialize;
 use std::path::PathBuf;
 use std::{path::Path, time::Duration};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TaskSnapshot {
+    pub id: String,
+    pub state: String,
+    pub revision: i64,
+    pub progress: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LeaseSnapshot {
+    pub epoch: i64,
+    pub question: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RunSnapshot {
+    pub run_id: String,
+    pub state: String,
+    pub deadline_ms: i64,
+    pub budget: i64,
+    pub reserved: i64,
+    pub spent: i64,
+    pub tasks: Vec<TaskSnapshot>,
+    pub leases: Vec<LeaseSnapshot>,
+}
 
 pub struct Store {
     pub(crate) db: Connection,
@@ -171,6 +199,105 @@ impl Store {
             [run],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
+    }
+
+    pub fn run_exists(&self, run: &str) -> Result<bool> {
+        self.db
+            .query_row("SELECT EXISTS(SELECT 1 FROM runs WHERE id=?)", [run], |r| {
+                r.get(0)
+            })
+    }
+
+    pub fn ensure_tasks(&mut self, run: &str, tasks: &[&str]) -> Result<()> {
+        self.before_write()?;
+        let tx = self.db.transaction()?;
+        for task in tasks {
+            tx.execute(
+                "INSERT OR IGNORE INTO tasks(run_id,id) VALUES(?,?)",
+                [run, task],
+            )?;
+        }
+        tx.commit()
+    }
+
+    pub fn save_task_state(
+        &mut self,
+        run: &str,
+        task: &str,
+        state: &str,
+        progress: &str,
+    ) -> Result<()> {
+        self.before_write()?;
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "UPDATE tasks SET state=?,revision=revision+1,progress=? WHERE run_id=? AND id=?",
+            params![state, progress, run, task],
+        )?;
+        tx.commit()
+    }
+
+    pub fn finish_run(&mut self, run: &str, state: &str) -> Result<()> {
+        self.before_write()?;
+        let tx = self.db.transaction()?;
+        tx.execute("UPDATE runs SET state=? WHERE id=?", [state, run])?;
+        tx.commit()
+    }
+
+    pub fn list_tasks(&self, run: &str) -> Result<Vec<(String, String, i64, String)>> {
+        let mut stmt = self.db.prepare(
+            "SELECT id,state,revision,progress FROM tasks WHERE run_id=? ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([run], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        rows.collect()
+    }
+
+    /// 只读查询场次进度，不抢占独占写锁，支持在终端中实时查看正在运行的场次。
+    pub fn inspect_readonly(path: &Path, run: &str) -> Result<RunSnapshot> {
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        db.busy_timeout(Duration::from_millis(500))?;
+        let (state, deadline_ms, budget, reserved, spent): (String, i64, i64, i64, i64) = db
+            .query_row(
+                "SELECT state,deadline_ms,budget,reserved,spent FROM runs WHERE id=?",
+                [run],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+        let mut task_stmt = db.prepare(
+            "SELECT id,state,revision,progress FROM tasks WHERE run_id=? ORDER BY id ASC",
+        )?;
+        let tasks = task_stmt
+            .query_map([run], |r| {
+                Ok(TaskSnapshot {
+                    id: r.get(0)?,
+                    state: r.get(1)?,
+                    revision: r.get(2)?,
+                    progress: r.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        let mut lease_stmt = db
+            .prepare("SELECT epoch,question,state FROM leases WHERE run_id=? ORDER BY epoch ASC")?;
+        let leases = lease_stmt
+            .query_map([run], |r| {
+                Ok(LeaseSnapshot {
+                    epoch: r.get(0)?,
+                    question: r.get(1)?,
+                    state: r.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        Ok(RunSnapshot {
+            run_id: run.to_owned(),
+            state,
+            deadline_ms,
+            budget,
+            reserved,
+            spent,
+            tasks,
+            leases,
+        })
     }
 }
 fn io_error(e: std::io::Error) -> rusqlite::Error {

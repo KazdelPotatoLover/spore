@@ -3,7 +3,7 @@ use super::submission::Score;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Question {
     pub id: String,
     pub name: String,
@@ -13,7 +13,7 @@ pub struct Question {
     pub difficulty: Option<u8>,
     pub hint_price: Option<u32>,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Paper {
     pub id: String,
     pub deadline_ms: u64,

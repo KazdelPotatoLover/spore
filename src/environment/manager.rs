@@ -18,6 +18,14 @@ impl<'a> Manager<'a> {
         }
     }
 
+    pub(crate) fn new_reconciled(store: &'a mut Store, run: &'a str) -> Self {
+        Self {
+            store,
+            run,
+            checked: true,
+        }
+    }
+
     /// 仅在平台能确认所有在途操作的最终状态时传入完整占用集。
     pub fn reconcile(&mut self, live: Option<&BTreeSet<Lease>>) -> Result<bool> {
         self.checked = false;
