@@ -50,6 +50,12 @@ pub struct InstanceInfo {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum JudgmentStatus {
     Pending,
+    /// 多子目标题目已通过部分校验但尚未全部完成，可继续作答其余子目标。
+    PartialAccepted {
+        submitted_ms: u64,
+        solved_count: u32,
+        total_count: u32,
+    },
     Accepted {
         submitted_ms: u64,
     },
@@ -73,7 +79,17 @@ pub struct HintReceipt {
 
 /// 赛方平台抽象接口：所有外部操作必须显式返回结果或分类错误，不隐式伪造成功。
 pub trait Platform: Send + Sync {
+    /// 启动前预检钩子（如连通性/鉴权/网络前置检查），默认直接通过。
+    fn preflight(&self) -> impl Future<Output = Result<(), PlatformError>> + Send {
+        std::future::ready(Ok(()))
+    }
+
     fn fetch_paper(&self) -> impl Future<Output = Result<Paper, PlatformError>> + Send;
+
+    /// 平台侧若已标记某题全部完成，调度器可直接跳过而不再派发。
+    fn is_completed(&self, _question_id: &str) -> bool {
+        false
+    }
 
     fn attachments(
         &self,

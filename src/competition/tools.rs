@@ -297,6 +297,7 @@ impl LeaseCoordinator {
 #[derive(Debug, Default, Clone)]
 pub struct SubmissionState {
     pub attempts: usize,
+    pub partial_answers: Vec<String>,
     pub accepted_answer: Option<String>,
     pub accepted_ms: Option<u64>,
     pub last_receipt_id: Option<String>,
@@ -400,9 +401,17 @@ impl<P: Platform> CompetitionTools<P> {
                 }
                 if let Ok(mut st) = self.state.lock() {
                     st.last_receipt_id = Some(receipt.receipt_id.clone());
-                    if let JudgmentStatus::Accepted { submitted_ms } = &status {
-                        st.accepted_answer = Some(answer.to_owned());
-                        st.accepted_ms = Some(*submitted_ms);
+                    match &status {
+                        JudgmentStatus::Accepted { submitted_ms } => {
+                            st.accepted_answer = Some(answer.to_owned());
+                            st.accepted_ms = Some(*submitted_ms);
+                        }
+                        JudgmentStatus::PartialAccepted { .. }
+                            if !st.partial_answers.iter().any(|a| a == answer) =>
+                        {
+                            st.partial_answers.push(answer.to_owned());
+                        }
+                        _ => {}
                     }
                 }
                 if let Some(obs) = &self.observer {

@@ -38,6 +38,7 @@ pub struct RunnerConfig {
     pub hint_budget: u32,
     pub max_submissions_per_task: usize,
     pub only_question: Option<String>,
+    pub max_tasks: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,6 +112,10 @@ impl Runner {
         P: Platform + 'static,
         A: TaskAssembler + 'static,
     {
+        platform
+            .preflight()
+            .await
+            .map_err(|e| format!("平台启动预检失败: {e}"))?;
         let paper = platform
             .fetch_paper()
             .await
@@ -214,12 +219,31 @@ impl Runner {
             });
         }
 
-        // 按策略顺序排好待执行题目，跳过恢复前已 solved 的题。
+        // 按策略顺序排好待执行题目，跳过恢复前或平台侧已完成的题。
         let ordered = order_questions(&paper, &questions, config.strategy);
         let mut pending: Vec<Question> = ordered
             .into_iter()
-            .filter(|q| records.get(&q.id).is_none_or(|r| r.status != "completed"))
+            .filter(|q| {
+                if platform.is_completed(&q.id) {
+                    records.entry(q.id.clone()).or_insert_with(|| TaskRecord {
+                        question_id: q.id.clone(),
+                        name: q.name.clone(),
+                        kind: q.kind.clone(),
+                        points: q.points,
+                        status: "completed".into(),
+                        model_calls: 0,
+                        submissions: 0,
+                        accepted_answer: None,
+                        stop_reason: None,
+                    });
+                    return false;
+                }
+                records.get(&q.id).is_none_or(|r| r.status != "completed")
+            })
             .collect();
+        if let Some(limit) = config.max_tasks {
+            pending.truncate(limit);
+        }
 
         let concurrency = config.max_agents.max(1);
         let mut set: JoinSet<TaskRecord> = JoinSet::new();
