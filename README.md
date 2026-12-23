@@ -1,122 +1,171 @@
-# Spore（孢子）
+# Spore
 
-Spore 是一个面向资源受限环境的 Rust 多 Agent 并发运行时。首版只做**目标驱动**：用户给出目标和约束，Spore 按任务装配 Agent、调度执行并验收结果。Agent 根据需要制定或调整计划。
+**A multi-agent runtime for memory-constrained environments, written in Rust.**
 
-**接手开发**：先读[50 路连续会话计划与验收标准](docs/decisions/0009-session-baseline.md)，再看[当前断点](docs/PROGRESS.md)。50 路指模型请求同时在途，已用[本地 HTTP 夹具验证](docs/RESOURCES.md)。在线入口只运行一道独立任务，不接入比赛平台。
+**English** · [简体中文](README.zh-CN.md)　|　[Quickstart](#quickstart) · [Architecture](#architecture) · [Memory benchmarks](#memory-benchmarks) · [Live tasks](#live-tasks) · [Simulation](#simulation)
 
-## 从哪里开始
+In Spore’s [ledger test](tests/openai/research.rs), 50 agents read the same path, `archive/1.log`, and each finds a different amount. They run in one process and share the definitions of `find` and `read_text`. Each task keeps its own workspace, permissions, and conversation.
 
-首次使用先在仓库根目录执行 `cargo run --locked -- run --fixture tests/fixtures/sum_once.json`，应输出 `42`。依赖就绪后，运行 `bash examples/check-ledger.sh` 验证真实文件查找与分页读取，预期净额 `879`。两项均不请求模型。
+Spore is built for timed agent competitions. You can run a single task against a real model, exercise concurrent sessions locally, or pause and resume a simulated contest. **There is no live contest adapter or MCP client yet.**
 
-| 路径 | 已接通的组件 | 验证范围 |
-| --- | --- | --- |
-| [离线单题](src/main.rs) | 脚本化模型、测试工具 → Agent → 本地验收 | 工具调用与回填，不衡量模型能力 |
-| [在线单题](src/live.rs) | 指定模型、任务工具清单 → Agent → 可选答案比对 | 单题，不走比赛选题或提交 |
-| [模拟赛与恢复](src/competition/simulation.rs) | 假平台、假模型、单槽运行时、SQLite | 按题暂停与恢复，不恢复在线会话 |
-| [并发回归](tests/openai/sessions.rs) | 共享运行时、本地 HTTP 模型夹具 | 50 路同时在途、跨轮证据、许可回收 |
+## Quickstart
 
-**跨比赛复用边界**：[Agent 循环](src/agent/executor.rs)只依赖模型、工具和验收函数等输入；[竞赛层](src/competition)负责题目、策略、计分和回执。当前模拟赛直接使用 `FakeCompetition`，不能只换一个地址就参加另一场比赛。技能、委派和环境租约已有库级测试，未默认接入在线单题。当前不提供 MCP 客户端或真实赛题提交入口。
+On Linux or WSL, install a current stable Rust toolchain (edition 2024) and a C compiler for bundled SQLite. The first build may download dependencies. **No model or API key is needed.**
 
-## 在线单题：deepseek-flash
+```sh
+git clone https://github.com/KazdelPotatoLover/spore.git
+cd spore
+cargo run --locked --quiet --example ledger
+```
 
-**会外发题面和工具结果，可能计费。** 在 Linux 或 WSL 仓库根目录，先核对[完整端点和模型名](examples/live.toml)，确认 [样例目录](examples/live) 中只有可外发的资料，再执行：
+The [example](examples/ledger.rs) creates seven temporary files. It uses `find` to locate five valid bills, then `read_text` to read each charge and follow a page boundary to its refund. The net total is **879** from **10 reads**. The program prints:
+
+```text
+离线资料自检通过：7 份文件、5 份有效、10 次读取，净额 879，模型请求 0
+```
+
+This checks the real file tools directly. To let a model choose the calls and verify its evidence, run the [live ledger](#live-ledger).
+
+<details>
+<summary>Exercise the agent loop without a model provider</summary>
+
+```sh
+cargo run --locked --quiet -- run --fixture tests/fixtures/sum_once.json
+```
+
+A [scripted model](tests/fixtures/sum_once.json) requests a sum, receives the tool result, and answers `42`. The answer goes to stdout; stderr reports `model_calls=2 tool_calls=1 reason=accepted`.
+
+</details>
+
+## Architecture
+
+```mermaid
+flowchart TD
+    Sim["Contest simulator"] --- DB[(SQLite)]
+    Sim --> Runtime["Shared runtime"]
+    Runtime --> Agent["Agent loop"]
+    CLI["Single-task CLI"] --> Agent
+    Agent <--> Model["Model"]
+    Agent <--> Tools["Allowed tools"]
+    Agent --> Check["Local answer check"]
+```
+
+- **Share definitions, not access.** Each [tool registry](src/tool/registry.rs) references only the schemas its task can use. File access and read counters are local to the task. Models still receive the allowed schemas on each request.
+- **Release execution slots while waiting.** The [scheduler](src/kernel/scheduler.rs) gives up its slot during model and tool calls. The [runtime](src/kernel/runtime.rs) limits active agents, execution, model requests, and tool jobs separately.
+- **Bound the conversation.** The [context manager](src/agent/context.rs) keeps tool calls paired with their results. When history exceeds the budget, it shortens large results before dropping whole rounds. The default is 64 KiB of internal JSON, not a token count.
+
+To support another contest, keep the [agent loop](src/agent/executor.rs) and supply the model, permitted tools, and answer check. The [competition layer](src/competition) owns task selection, scoring, and submission receipts. The simulator uses a fake platform; changing a URL will not connect it to a contest.
+
+## Memory benchmarks
+
+In these local tests the HTTP model simulator waits for **50 distinct tasks on every round** before replying. The runtime uses 50 agent slots, 4 execution slots, 50 model slots, and 8 tool slots. These are test settings, not CLI defaults.
+
+| Workload | Batches × agents × rounds | Peak container memory |
+| --- | ---: | ---: |
+| [Ledger reconciliation](tests/openai/research.rs) | 1 × 50 × 12 | 13.65 MiB |
+| [Minimum-cost grid paths](tests/openai/sessions.rs) | 3 × 50 × 17 | 16.05 MiB |
+| Same grids, long context, final responses padded to 1 MiB each | 3 × 50 × 17 | 115.40 MiB |
+
+These are **whole-container** cgroup v2 `memory.peak` readings from static release builds on WSL2, with a 4 GB limit and no swap. They include the simulator, sockets, caches, and temporary files. They do not measure external model inference or a full contest.
+
+Run both concurrency checks locally without a key:
+
+```sh
+cargo test --locked --test openai fifty_ -- --nocapture
+```
+
+This command checks correctness and concurrency. To measure memory, follow the [container benchmark instructions](docs/RESOURCES.md). The deployment targets of 6 GB host memory, 10 GB free disk, and an image no larger than 100 MB still need full-contest validation.
+
+## Live tasks
+
+> [!WARNING]
+> Live runs send the goal and tool results to the configured provider and may incur charges. Review [the endpoint and model](examples/live.toml) and [sample workspace](examples/live) first. Use a dedicated directory containing only files you can share.
+
+Spore supports OpenAI-compatible Responses and Chat Completions endpoints. The sample uses `deepseek-flash` with Responses. Set `SPORE_API_KEY` securely or enter the key without the `Bearer` prefix when prompted. The script hides your input. Keep secrets out of arguments, config files, and workspaces.
 
 ```sh
 cargo build --locked --release
 bash examples/check-live.sh
 ```
 
-[验收脚本](examples/check-live.sh)使用 `SPORE_API_KEY`。未配置时，可在本地交互终端输入不带 `Bearer` 前缀的密钥，输入不回显，脚本退出后不保留。不要把密钥写入配置、命令参数或工作目录。
+The model reads `entry.txt`, follows its reference to a second file, and adds 39 + 74. The [script](examples/check-live.sh) requires **113**, two successful reads, three or four model calls, and `reason=accepted`. Each call allows up to 512 output tokens.
 
-模型先读 `entry.txt`，再根据其中的文件名读第二笔费用。脚本要求退出码为 0、答案为 `113`（39 + 74）、`reads=2`、`model_calls=3` 或 `4` 且 `reason=accepted`。只猜对答案不能通过样例。样例每次最多输出 512 Token，最多请求 4 次（含重试）。
+### Live ledger
 
-自定义任务使用 `target/release/spore run --config <文件> --goal <目标> [--expect <答案>]`，需事先配置环境变量。只使用可信配置：
-
-- `endpoint` 是完整 HTTPS 地址。路径以 `/responses` 结尾时请求流式 Responses，收齐后按完整终态处理；其他路径使用非流式 Chat Completions。不自动切换协议或 `model`。
-- `workspace` 的相对路径按配置文件所在目录解析。只放可外发的资料，运行中不要改动目录，不要指向整个仓库或用户主目录。
-- `tools` 可选。省略时仍只开放 `read_text`；`tools = []` 不向模型提供工具；确需查找资料时设 `tools = ["read_text", "find"]`。重复或未知名称会在联网前报错。目录和权限按任务隔离，工具定义进程内共享。
-- `max_calls` 为 1–24，`max_output_tokens` 为 1–2048。每次请求限时 30 秒，整个任务 120 秒。标准错误报告请求数、成功读取数、已确认的输入和输出 Token 合计（`confirmed_tokens`）和缺少用量的请求数（`unreported_calls`）。缺回执不代表免费，这些限制不是金额上限。
-- `--expect` 仅在本地去除首尾空白后精确比对，不发送标准答案。候选未通过时可在预算内纠正，最终失败不输出答案。省略时，标准输出仍给出模型答案，但诊断标为 `reason=unverified`。
-
-### 查找与分页读取
-
-- `read_text(path, offset?, limit?)`：从 UTF-8 字符边界开始，字节偏移默认 0，单页 1–1024 字节，默认 1024。若 `truncated=true`，用返回的 `next_offset` 续读，不要自行累加页长。页首切进字符或页长放不下一个完整字符时会拒绝。
-- `find(path?, pattern?, content?, limit?)`：不带筛选时列一层目录，默认从工作区根开始；带筛选时递归查找。文件名和正文均按区分大小写的非空子串匹配，各最多 128 字节，不解释为正则或通配符。只授权 `find` 时可以列目录和查文件名；查正文还需 `read_text`。只返回相对路径、类型和正文首次命中的字节偏移，可直接传给 `read_text`。
-- 每次查找最多深入 4 层子目录、检查 256 个目录项、扫描共 1 MiB 正文。遍历时跳过符号链接。默认返回 8 项，最多 16 项，路径合计最多 1024 字节。`truncated=true` 表示结果可能不全，先缩小目录或筛选范围。`reads` 只统计成功的 `read_text` 调用，包含续页，不含搜索。
-
-不使用密钥即可验证：[50 路离线对账题](tests/openai/research.rs)使用本地 HTTP 夹具，每题一次查找、十次读取、一次最终回答。运行 `cargo test --locked --offline --test openai research:: -- --nocapture`，资源数据见[内存复测](docs/RESOURCES.md)。
-
-### 独立对账样例
-
-在 Linux / WSL 仓库根目录运行 [验收脚本](examples/check-ledger.sh)。脚本用 Cargo 离线构建[对账程序](examples/ledger.rs)；首次使用如缺少依赖，先运行一次 `cargo fetch --locked`。无参数或传入 `--self-check` 都不会调用模型：
+Give the model the seven-file task from the quickstart. The [ledger script](examples/check-ledger.sh) builds offline, so run `cargo fetch --locked` first if dependencies are missing. Without `--live` it only runs the offline self-check.
 
 ```sh
-bash examples/check-ledger.sh
+bash examples/check-ledger.sh --live --max-output-tokens 2048
 ```
 
-程序在临时目录生成 5 份有效账单和 2 份干扰文件，调用真实的 `find` 和 `read_text`，按命中偏移读取、按下一页偏移续读，共 10 次读取，净额应为 **879**。这是资料和工具自检，不测试模型推理。
+This uses only the endpoint and model from `examples/live.toml` and generates a fresh workspace. The limit is 12 requests including retries, with a 120-second deadline. The command raises the per-call output limit from 512 to 2,048 tokens.
 
-**可选，联网且可能计费**：确认 [live.toml](examples/live.toml) 中的端点和模型可信后，运行 `bash examples/check-ledger.sh --live --max-output-tokens 2048`。认证方式同在线单题。只复用该配置的端点和模型，向模型发送本题目标和临时资料的工具结果。最多 12 次请求（含重试）、120 秒；单次输出默认 512 Token，可显式指定 1–2048。验收同时要求答案为 879、查找有命中、五份账单均按续页偏移读到退款额。`find_evidence` 统计回填的非空命中证据，重试时可能重复，不等于执行次数。只有 `complete_bills=5/5`、`reason=accepted` 且退出码为 0 才通过。
+The script exits successfully only if the model finds matching files, follows the page offsets to all five refunds (`complete_bills=5/5`), and returns the right total (`answer=879 reason=accepted`). The `find_evidence` counter tracks nonempty search results sent back to the model, including repeats on retries.
 
-## 离线单题
+<details>
+<summary>Custom tasks, configuration, and file tools</summary>
 
-在仓库根目录执行：
+Run from the repository root after a release build. The CLI reads `SPORE_API_KEY` from the environment; only the helper scripts prompt for it.
 
-```sh
-cargo run --locked --quiet -- run --fixture tests/fixtures/sum_once.json
+```text
+target/release/spore run --config <FILE> --goal <GOAL> [--expect <ANSWER>]
 ```
 
-本地假模型请求两次，测试工具执行一次。标准输出为 `42`，状态和次数写入标准错误。运行不需要模型密钥。首次构建需备好 Cargo 依赖；缓存齐全时可在 `--locked` 后加 `--offline`。该夹具验证执行协议，不代表真实比赛表现。
+| TOML field | Behavior |
+| --- | --- |
+| `endpoint`, `model` | Use a trusted, complete HTTPS URL. Paths ending in `/responses` use streaming Responses; Spore acts only on the complete final response. Other paths use non-streaming Chat Completions. There is no automatic fallback. |
+| `workspace` | Relative paths resolve from the config file’s directory. Keep the directory stable during the run. Never use your home directory or the repository root. |
+| `tools` | Omit for `read_text` only. Use `[]` to disable tools or `["read_text", "find"]` for both. Unknown or duplicate names fail before a request is sent. |
+| `max_calls`, `max_output_tokens` | 1–24 requests including retries, 1–2,048 output tokens per request. Timeouts: 30 seconds per request and 120 seconds per task. |
 
-## 离线模拟赛与恢复
+- `find` lists one directory or searches recursively with case-sensitive substring filters (`pattern` for names, `content` for text, 1–128 bytes each). Content search also requires `read_text`. The tool skips symlinks and returns paths and first-match byte offsets, not file bodies.
+- Each search descends at most 4 levels, inspects 256 entries, and scans up to 1 MiB of text. It returns 8 results by default, at most 16, with a combined path limit of 1,024 bytes. Narrow the search on `truncated=true`.
+- `read_text` reads a page of 1–1,024 bytes (default 1,024). Start at a match’s `offset` or byte zero. Use a UTF-8 character boundary and allow room for at least one character. Follow `next_offset` rather than adding the page size. `reads` counts successful pages, not searches.
+- `--expect` compares trimmed answers locally without sending the expected value. The model can retry within budget. A failed check prints no answer; omitting the flag returns an answer marked `reason=unverified` on stderr.
+- `confirmed_tokens` sums reported input and output tokens. `unreported_calls` counts requests without usage data. Missing usage does not imply zero cost. These limits are not a spending cap.
 
-模拟赛只用内置算术题和假模型，不访问外部平台。以下命令在 Linux x86_64 仓库根目录执行。构建机需要 Rust、C 编译器和静态 glibc 开发库；已缓存 Cargo 依赖时可加 `--offline`。
+</details>
+
+## Simulation
+
+The offline simulator saves task checkpoints in SQLite. Try stopping after one problem and resuming in another process:
 
 ```sh
-RUSTFLAGS=-Ctarget-feature=+crt-static cargo build --locked --release --target x86_64-unknown-linux-gnu
+cargo build --locked --quiet
 d=$(mktemp -d)
-cp target/x86_64-unknown-linux-gnu/release/spore examples/simulation.toml "$d/"
+cp target/debug/spore examples/simulation.toml "$d/"
 (cd "$d" && ./spore simulate --config simulation.toml --pause-after 1)
 (cd "$d" && ./spore resume --config simulation.toml)
 ```
 
-首题后输出 `paused`，恢复后输出 `completed`。固定样例 `arithmetic-1` 的 `dynamic` 策略净分为 300，时间为模拟毫秒。相对数据库路径按进程工作目录解析，保留该目录即可恢复。同库同名场次不能重建；再次恢复只返回已完成的报告。对照题序策略时，另取 `run_id` 并将 `strategy` 改为 `ordered`。
+The [sample contest](examples/simulation.toml) goes from `paused` to `completed` with a net score of **300**. SQLite paths are relative to the working directory. Resuming a finished run returns its report. To compare `dynamic` with `ordered`, change `strategy` and use a fresh `run_id`. These checkpoints do not restore live model conversations.
 
-### Alpine 容器
+<details>
+<summary>Package the offline simulator with Docker Compose</summary>
 
-先执行上面的静态构建。镜像直接打包同一程序，每次源码变动都要重新编译再构建镜像。演示宿主只需镜像和 Compose 文件，不需要 Cargo 或源码。默认命令运行离线模拟赛，并非正式参赛镜像入口。
+On Linux x86-64, install the static glibc development libraries. The [Dockerfile](Dockerfile) copies a prebuilt binary, so rebuild it after source changes.
 
 ```sh
+RUSTFLAGS=-Ctarget-feature=+crt-static cargo build --locked --release --target x86_64-unknown-linux-gnu
 docker build -t spore:local .
 docker compose config --quiet
 docker compose run --rm spore simulate --config /etc/spore.toml --pause-after 1
 docker compose run --rm spore resume --config /etc/spore.toml
 ```
 
-Compose 默认禁网、非特权、只读根目录。数据库保存在项目命名卷 `/data`，删除容器不会删除该卷。换一场演示可给两条运行命令指定同一个新项目名（`docker compose -p spore-demo2 run …`）。数据卷需要给数据库写入留出超过 2 GB 的可用空间；命名卷本身不限制磁盘容量。
+[Compose](compose.yaml) disables networking and uses a read-only root filesystem, a non-root user, and a 256 MiB memory limit. The named volume at `/data` persists after container removal. Keep more than 2 GB free for database writes. To repeat the demo, use a fresh Compose project name for both runs. This image starts the simulator, not a contest submission service.
 
-## 运行目标与部署方式
+</details>
 
-按项目讨论确认的预算，Spore 要在 **6 GB 内存、10 GB 可用磁盘**的环境中长期稳定运行数十个 Agent。模型推理默认走外部 API。首选 Docker / OCI 镜像部署，保留单二进制部署，镜像目标不超过 100 MB。
+## Development
 
-运行时采用 Rust、Tokio 和内嵌 SQLite。Agent 是带状态的数据，不是独立进程。所有 Agent 共享执行内核，按需加载不同的技能、工具和上下文。
+Run `cargo test --locked --all-targets` for the local suite. The design notes and CLI diagnostics are currently in Chinese.
 
-## 设计文档
+- [Developer guide](docs/DEVELOPMENT.md) · [Implementation status](docs/PROGRESS.md) · [Resource measurements](docs/RESOURCES.md)
+- **Runtime:** [Resource budgets](docs/decisions/0001-runtime.md) · [Agent assembly](docs/decisions/0002-agent-assembly.md) · [Session baseline](docs/decisions/0009-session-baseline.md)
+- **Execution:** [Model gateway](docs/decisions/0005-model-gateway.md) · [Tools](docs/decisions/0006-tools.md) · [Agent loop](docs/decisions/0007-react-loop.md)
+- **Extensions:** [Contest scheduling](docs/decisions/0003-competition.md) · [Skills](docs/decisions/0004-agent-skills.md) · [Delegation](docs/decisions/0008-agent-delegation.md)
 
-**开发入口：[Spore 开发与交接手册](docs/DEVELOPMENT.md)**。首次接手从第 01–03 节的离线单题样例开始；实现具体模块查第 04–13 节；排期、验收与跨模型交接见第 14–16 节。手册区分已采纳的决策、建议实现和待核实的赛事条件。
+## License
 
-| 文档 | 开发时查阅的内容 |
-| --- | --- |
-| [ADR-001 运行时与资源基线](docs/decisions/0001-runtime.md) | 调度边界、背压、持久化、磁盘预算和部署验收 |
-| [ADR-002 动态装配型 Agent](docs/decisions/0002-agent-assembly.md) | 能力组成、装配过程、权限、状态恢复和委派边界 |
-| [ADR-003 竞赛调度与题目环境](docs/decisions/0003-competition.md) | 计分规则、选题依据、环境租约、待核实条件 |
-| [ADR-004 技能包兼容与按需加载](docs/decisions/0004-agent-skills.md) | Agent Skills 标准入口、可选的 Spore 扩展、脚本执行边界 |
-| [ADR-005 统一模型接口](docs/decisions/0005-model-gateway.md) | 单模型与多模型配置、协议适配、共享调用额度 |
-| [ADR-006 工具系统](docs/decisions/0006-tools.md) | 内置工具、脚本依赖、执行限制与 MCP 接入边界 |
-| [ADR-007 Agent 执行循环](docs/decisions/0007-react-loop.md) | ReAct、并行工具调用、停止条件与中断恢复 |
-| [ADR-008 受控子 Agent 委派](docs/decisions/0008-agent-delegation.md) | 首版允许主 Agent 按需创建一层子 Agent，共享任务预算 |
-| [ADR-009 连续会话基线](docs/decisions/0009-session-baseline.md) | 50 路在途、跨轮证据、内存与正式环境验收口径 |
-
-首个应用场景是限时 Agent 竞赛。竞赛层决定优先推进哪道题，通用内核负责执行和资源上限。以首场比赛的设计假设为例，**同时最多开启三个题目容器，不等于只能推进三道题。** 不依赖环境的题目可以继续离线分析。换赛时应重新核对环境名额、计分规则和授权范围。
-
-后续新增功能时，先核对常驻内存、磁盘增长、外部依赖、并发影响和回收方式。若与基线冲突，记录取舍后再调整；不要默认放宽预算。
+[GNU Affero General Public License v3.0](LICENSE)
