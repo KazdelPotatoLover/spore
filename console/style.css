@@ -65,7 +65,7 @@ button.primary:enabled:hover,#preview:enabled:hover { background:#374cc7; color:
 #title { margin-right:auto; min-width:0; font-size:14px; font-weight:500; color:var(--fg) }
 #toggleStats { flex:none; font-size:13px; gap:7px; border:1px solid var(--line) }
 #toggleStats[aria-expanded=true] { color:var(--accent); background:var(--accent-bg); border-color:transparent }
-#phoneExpand { display:none }
+#phoneSearch,#phoneExpand { display:none }
 #work { display:flex; flex-direction:column; flex:1; min-height:0; overflow:auto; align-items:center; gap:12px; padding-bottom:max(20px,env(safe-area-inset-bottom)) }
 #work.start { padding:24px 0 11vh; gap:33px; background:radial-gradient(ellipse 42% 42% at 50% 37%,#6966ed08,transparent) }
 #intro { margin-top:auto; text-align:center; padding:0 12px }
@@ -91,13 +91,14 @@ textarea::placeholder,input::placeholder { color:var(--dim); opacity:.87 }
 #menu { position:fixed; margin:0; padding:6px; background:var(--paper); color:var(--fg); border:1px solid var(--line); border-radius:14px; box-shadow:0 9px 36px #10172a22; min-width:min(240px,92vw); max-width:min(340px,94vw); overflow:auto }
 #menu button { width:100%; justify-content:flex-start; min-height:40px; text-align:left; overflow-wrap:anywhere; font-size:13px }
 #menu small { margin-left:auto; color:var(--dim) }
-#menu h3 { font-size:12px; color:var(--dim); margin:7px 12px }
+#menu h3,#results h3 { font-size:12px; color:var(--dim); margin:7px 12px }
 #files { display:flex; flex-wrap:wrap; gap:8px }
 #files button { padding:0 12px; border:1px solid var(--line); border-radius:20px; font-size:13px; color:var(--dim) }
 #files:not(:empty) { padding:0 0 10px }
 #files button { max-width:100%; overflow-wrap:anywhere; text-align:left }
 #notice,#connection { font-size:12px; margin:10px 0 0; text-align:center; color:var(--negative) }
 #notice:empty,#connection:empty { display:none }
+.located { border-radius:14px; outline:3px solid var(--accent-bg); outline-offset:8px }
 .alert,#settingsError,[data-phase=failed],[data-stale] { color:var(--negative) }
 #shade,#shade:hover { position:fixed; inset:0; background:#15244347; z-index:2; border-radius:0; width:100%; transform:none }
 #messages { width:100%; min-height:0; flex:1; overflow:auto; padding:30px max(24px,calc((100% - 760px)/2)) 20px; overscroll-behavior:contain }
@@ -165,7 +166,7 @@ dialog[open],#menu:popover-open { animation:enter .18s ease-out }
 #settings { width:min(92vw,598px); min-height:min(420px,86dvh) }
 #settings section>.line { margin:20px 0 8px }
 #settings h3 { margin:12px 0 }
-#settings section>.line button { font-size:13px; color:var(--accent) }
+#settings section>.line button,#forget { font-size:13px; color:var(--accent) }
 .tabs,#themes { display:flex; gap:4px; padding:4px; margin:18px 0; background:var(--rail); border:1px solid var(--line); border-radius:12px; flex-wrap:wrap }
 .tabs button,#themes button { flex:1; font-size:13px; padding:0 6px; white-space:nowrap; color:var(--dim) }
 .tabs [aria-pressed=true],#themes [aria-pressed=true] { color:var(--accent); background:var(--paper); box-shadow:var(--lift); font-weight:600 }
@@ -179,6 +180,19 @@ dialog[open],#menu:popover-open { animation:enter .18s ease-out }
 .fields .check input { min-height:0; width:16px; height:16px; flex:none; margin:0; accent-color:var(--button) }
 #editForm button.primary { margin-left:auto }
 .danger { color:var(--negative) }
+#finder { width:min(94vw,632px); padding:14px; margin:clamp(18px,13vh,130px) auto auto; max-height:82dvh }
+.searchBox { padding:0 0 10px 10px; border-bottom:1px solid var(--line); color:var(--dim); margin-bottom:9px }
+#search { flex:1; min-width:0; background:none; border:none; font-size:16px; color:var(--fg); outline:none; height:42px }
+#scope { max-width:60%; color:var(--dim); background:var(--paper); font-size:13px; border:none; padding:7px }
+#clearHistory { color:var(--accent); font-size:13px }
+#results { overflow:auto; max-height:55dvh; padding:5px 0 }
+#results p { padding:9px 12px }
+.hit { justify-content:flex-start; text-align:left; padding:9px 12px; font-size:14px; width:100%; min-width:0 }
+.hit span,.hit b,.hit small { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.hit small { margin-top:3px; color:var(--dim) }
+.hit b { font-weight:550 }
+.hit.current { background:var(--accent-bg) }
+mark { color:var(--accent); background:var(--accent-bg) }
 @media(max-width:1050px) {
   #stats { position:fixed; inset:0 0 0 auto; width:min(330px,91vw); z-index:4 }
 }
@@ -193,7 +207,7 @@ dialog[open],#menu:popover-open { animation:enter .18s ease-out }
   .reply { padding-left:0 }
   #work.start { padding:16px 0 6vh; gap:20px }
   #intro h1 { margin:10px 0 6px }
-  #phoneExpand { display:flex }
+  #phoneSearch,#phoneExpand { display:flex }
   #rail { display:none }
   .toolbar button { padding:0 6px; gap:4px; min-height:40px }
   button { min-height:40px }

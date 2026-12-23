@@ -13,6 +13,7 @@
 <body>
   <svg class="symbols" aria-hidden="true"><defs>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><path d="M17 17l4 4 M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0"/></symbol>
     <symbol id="i-panel" viewBox="0 0 24 24"><path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2M9 4v16"/></symbol>
     <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
     <symbol id="i-gear" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0m6 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></symbol>
@@ -39,6 +40,7 @@
       <div class="sideTop">
         <img class="brand" alt="" src="/spore.svg">
         <b>Spore</b>
+        <button id="searchButton" class="square" aria-label="搜索对话 (Ctrl+K)" title="搜索对话 (Ctrl+K)"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
         <button id="collapse" class="square" aria-label="收起侧栏" title="收起侧栏"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg></button>
       </div>
       <button id="new" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>新建会话</button>
@@ -51,11 +53,11 @@
       <div class="sideBottom"><button id="openSettings"><svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg>设置</button></div>
     </aside>
     <aside id="rail" hidden aria-label="快捷操作"><img src="/spore.svg" alt="Spore" class="brand">
-      <button id="expand" class="square" aria-label="展开侧栏" title="展开侧栏"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg></button><button id="railNew" class="square" aria-label="新建会话" title="新建会话"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button><button id="railFolder" class="square" aria-label="打开项目" title="打开项目"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg></button><button id="railSettings" class="square" aria-label="设置" title="设置"><svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg></button>
+      <button id="railSearch" class="square" aria-label="搜索对话" title="搜索对话"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button><button id="expand" class="square" aria-label="展开侧栏" title="展开侧栏"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg></button><button id="railNew" class="square" aria-label="新建会话" title="新建会话"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button><button id="railFolder" class="square" aria-label="打开项目" title="打开项目"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg></button><button id="railSettings" class="square" aria-label="设置" title="设置"><svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg></button>
     </aside>
     <main id="main">
       <header class="top line">
-        <button id="phoneExpand" class="square" aria-label="展开侧栏" title="展开侧栏"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg></button>
+        <button id="phoneSearch" class="square" aria-label="搜索对话" title="搜索对话"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button><button id="phoneExpand" class="square" aria-label="展开侧栏" title="展开侧栏"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg></button>
         <b id="title">新会话</b>
         <button id="toggleStats" aria-label="运行详情" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg><span>运行详情</span></button>
       </header>
@@ -104,7 +106,7 @@
     </section>
     <section id="appearance" hidden><h3>界面主题</h3><div id="themes"><button data-theme="auto">跟随系统</button><button data-theme="light">白天模式</button><button data-theme="dark">黑天模式</button></div></section>
     <section id="folders" hidden><div class="line"><h3>本机目录</h3><button id="addFolder"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加项目</button></div><div id="folderList"></div></section>
-    <section id="privacy" hidden><h3>本机数据</h3><p>项目、模型配置和公开问答保存在本机 SQLite 中，最多 32 个会话，每个 32 轮。仅保留附件名，回答可能引用附件内容。移除项目后，旧会话只供回看。</p><button id="clearChats" class="danger">删除全部对话</button></section>
+    <section id="privacy" hidden><h3>本机数据</h3><p>项目、模型配置和公开问答保存在本机 SQLite 中，最多 32 个会话，每个 32 轮。仅保留附件名，回答可能引用附件内容。移除项目后，旧会话只供回看。</p><p>最近搜索仅保存在当前浏览器。删除记录不会删除会话。</p><button id="forget">清空搜索记录</button><button id="clearChats" class="danger">删除全部对话</button></section>
     <p id="manageError" class="alert" role="alert"></p>
   </dialog>
   <dialog id="editor" aria-labelledby="editorTitle">
@@ -113,6 +115,11 @@
       <p id="editHelp"></p><p id="editError" class="alert" role="alert"></p>
       <div class="line"><button type="button" id="removeItem" class="danger">移除</button><button id="saveItem" class="primary">保存</button></div>
     </form>
+  </dialog>
+  <dialog id="finder" aria-label="搜索对话">
+    <div class="line searchBox"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="search" autofocus maxlength="96" placeholder="搜索对话、项目…" aria-label="关键词" autocomplete="off"><button class="square" data-close="finder" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="line"><select id="scope" aria-label="搜索范围"></select><button id="clearHistory">清空记录</button></div>
+    <div id="results"></div>
   </dialog>
   <dialog id="toolSettings" aria-labelledby="toolsTitle">
     <div class="line"><h2 id="toolsTitle">工具与运行限制</h2><button class="square" data-close="toolSettings" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>

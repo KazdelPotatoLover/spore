@@ -567,6 +567,44 @@ impl Session {
         Ok(id)
     }
 
+    pub fn search(&self, query: &str, scope: &str) -> Value {
+        let query = query.trim().to_ascii_lowercase();
+        if query.is_empty() || query.len() > 384 {
+            return json!([]);
+        }
+        let bench = self.bench.lock().unwrap();
+        let mut hits = vec![];
+        for c in &bench.chats {
+            if scope != "*" && c.project != scope {
+                continue;
+            }
+            for t in c.turns.iter().rev() {
+                for text in [
+                    Some(&t.goal),
+                    t.outcome.as_ref().and_then(|r| r.as_ref().ok()),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if let Some(at) = text.to_ascii_lowercase().find(&query) {
+                        let offset = text[..at]
+                            .char_indices()
+                            .rev()
+                            .nth(20)
+                            .map_or(0, |(i, _)| i);
+                        let snippet: String = text[offset..].chars().take(155).collect();
+                        hits.push(json!({"chat":c.id,"turn":t.id,"snippet":snippet}));
+                        if hits.len() >= 64 {
+                            return json!(hits);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        json!(hits)
+    }
+
     pub fn state(&self) -> Value {
         let profiles = self.profiles.iter().map(|p| {
             let c = &p.config;
@@ -655,12 +693,15 @@ fn saved_catalog_is_not_a_credential_grant() {
     let s = open();
     assert_eq!(s.state()["models"][0]["trusted"], false);
     assert_eq!(s.state()["projects"][0]["name"], "reports");
+    assert_eq!(s.search("abc", &id)[0]["turn"], "t");
+    assert_eq!(s.search("问题", ""), json!([]));
     s.control(Control::Delete {
         ticket: s.state()["ticket"].as_str().unwrap().into(),
         chat: "a".into(),
     })
     .unwrap();
     drop(s);
+    assert_eq!(open().search("abc", "*"), json!([]));
     assert!(root.exists());
 }
 

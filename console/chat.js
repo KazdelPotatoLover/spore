@@ -70,7 +70,7 @@ function markdown(parent, text) {
 const goal=byId('goal'), menu=byId('menu');
 let snapshot, listing, limits, attachments=[], busy=false, reading=false;
 let chatId=/^#[a-f0-9]{32}$/.test(location.hash) ? location.hash.slice(1) : '';
-let modelId=0, projectId='', connectionLost=false;
+let modelId=0, projectId='', jumpTo='', connectionLost=false;
 const active=()=>snapshot?.run && !snapshot.run.outcome ? snapshot.run : null;
 const project=()=>snapshot?.projects.find(p=>p.id===projectId);
 const profile=()=>snapshot?.models.find(p=>p.id===modelId && p.enabled);
@@ -288,6 +288,7 @@ byId('shade').onclick=closeOverlays;
 document.addEventListener('keydown',e=>{
   if(document.querySelector('dialog[open]'))return;
   if(e.key==='Escape')closeOverlays();
+  if((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='k'){e.preventDefault();openSearch();}
 });
 narrow.onchange=floating.onchange=()=>drawers(!narrow.matches && !recall('collapsed',false),false);
 narrow.onchange();
@@ -325,13 +326,13 @@ function resetChat(id='',project=''){
   goal.value='';clearFiles();problem();byId('messages').replaceChildren();
   closeOverlays();controls();
 }
-async function switchChat(id='',project=''){
+async function switchChat(id='',project='',turn=''){
   if(busy || reading)return;
   if(!id || id!==chatId){
     if((goal.value || attachments.length) && !window.confirm('切换后将清除未发送的草稿和附件，继续吗？'))return;
     resetChat(id,project);
   }
-  closeOverlays();await refresh();goal.focus();
+  closeOverlays();jumpTo=turn;await refresh();if(!turn)goal.focus();
 }
 byId('new').onclick=byId('railNew').onclick=()=>switchChat();
 const headers={'X-Spore':'1'};
@@ -356,6 +357,10 @@ async function refresh(){
     else if(updated)choose(modelId || data.default,limits);
     if(changed)historyList();
     showMessages(changed);showMemory(data.memory);
+    if(jumpTo){
+      const node=byId('turn-'+jumpTo);jumpTo='';node?.scrollIntoView({block:'center'});
+      node?.classList.add('located');setTimeout(()=>node?.classList.remove('located'),1800);
+    }
   }catch(e){if(!signal.aborted){connectionLost=true;set('sampleTime','读数已过期');console.error(e.name);}}
   finally{if(!signal.aborted){controls();timer=setTimeout(refresh,active()?500:3000);}}
 }

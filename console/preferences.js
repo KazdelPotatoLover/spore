@@ -149,4 +149,81 @@ byId('clearChats').onclick=()=>{
   prefs.close();review('删除全部对话？','将删除所有项目及普通会话中的聊天记录。','项目、模型配置和源文件不受影响。','删除后无法恢复。','删除全部对话',{action:'clear',ticket:snapshot.ticket});
 };
 
+const finder=byId('finder'),queryBox=byId('search'),scopeBox=byId('scope'),results=byId('results');
+let searchSeq=0,searchTimer,cursor=-1;
+function recentQueries(){
+  const stored=recall('recent',[]);return Array.isArray(stored)?stored.filter(q=>typeof q==='string').slice(0,20):[];
+}
+function recordQuery(q){
+  if(q)remember('recent',[q,...recentQueries().filter(s=>s.toLowerCase()!==q.toLowerCase())].slice(0,20));
+}
+byId('clearHistory').onclick=byId('forget').onclick=()=>{
+  remember('recent',[]);if(finder.open)findMatches();else set('manageError','已清空搜索记录。');
+};
+function openSearch(){
+  if(!listing || busy)return;
+  queryBox.value='';scopeBox.replaceChildren(new Option('全部对话与项目','*'),new Option('普通会话',''));
+  for(const p of snapshot.projects)scopeBox.add(new Option('项目 · '+p.name,p.id));
+  finder.showModal();findMatches();queryBox.focus();
+}
+byId('searchButton').onclick=byId('phoneSearch').onclick=byId('railSearch').onclick=openSearch;
+function highlight(parent,text,q){
+  const at=q?text.toLowerCase().indexOf(q.toLowerCase()):-1;
+  if(at<0){parent.textContent=text;return;}
+  parent.append(text.slice(0,at));append(parent,'mark',text.slice(at,at+q.length));parent.append(text.slice(at+q.length));
+}
+async function findMatches(){
+  clearTimeout(searchTimer);const seq=++searchSeq,q=queryBox.value.trim(),scope=scopeBox.value;
+  cursor=-1;results.replaceChildren();const recent=recentQueries();
+  byId('clearHistory').hidden=!!q || !recent.length;
+  if(!q && recent.length){
+    append(results,'h3','最近搜索');
+    for(const word of recent){
+      const row=append(results,'div','');row.className='line';
+      rowButton(row,word,()=>{queryBox.value=word;queryBox.focus();findMatches();},'search').className='hit';
+      action(row,'x','删除记录 · '+word,()=>{remember('recent',recent.filter(s=>s!==word));findMatches();});
+    }
+  }
+  function result(title,description,handler,kind){
+    const b=rowButton(results,'',()=>{recordQuery(q);finder.close();handler();},kind);b.className='hit';
+    const content=b.querySelector('span');highlight(append(content,'b',''),title,q);
+    highlight(append(content,'small',''),description,q);
+  }
+  if(q){
+    for(const p of snapshot.projects){
+      if((scope==='*' || scope===p.id) && p.name.toLowerCase().includes(q.toLowerCase()))result(p.name,'项目 · '+p.path,()=>switchChat('',p.id),'folder');
+    }
+  }
+  const rows=listing.list.filter(c=>scope==='*' || c.project===scope);
+  let hits=rows.slice(0,8).map(c=>({chat:c.id}));
+  if(q){
+    try{hits=JSON.parse(await post('search',{query:q,scope}));}
+    catch{if(seq===searchSeq)append(results,'p','搜索失败，请检查本机服务。');return;}
+    if(seq!==searchSeq || !finder.open)return;
+  }
+  if(hits.length)append(results,'h3',q?'对话结果':'最近对话');
+  for(const h of hits){
+    const c=rows.find(c=>c.id===h.chat);if(!c)continue;
+    const label=snapshot.projects.find(p=>p.id===c.project)?.name || (c.project?'已移除项目':'普通会话');
+    result(c.title,label+' · '+(h.snippet || new Date(c.time*1000).toLocaleDateString('zh-CN')),()=>switchChat(c.id,c.project,h.turn),'chat');
+  }
+  if(!results.children.length)append(results,'p',q?'没有匹配的对话或项目。':'暂无搜索记录和对话。');
+}
+queryBox.oninput=()=>{clearTimeout(searchTimer);searchSeq++;cursor=-1;results.replaceChildren();searchTimer=setTimeout(findMatches,120);};
+scopeBox.onchange=findMatches;
+queryBox.onkeydown=e=>{
+  if(e.isComposing || e.keyCode===229)return;
+  const items=results.querySelectorAll('.hit');
+  if(e.key==='Enter'){
+    e.preventDefault();if(items[cursor])items[cursor].click();else{recordQuery(queryBox.value.trim());findMatches();}
+  }else if(['ArrowDown','ArrowUp'].includes(e.key) && items.length){
+    e.preventDefault();items[cursor]?.classList.remove('current');
+    cursor=e.key==='ArrowDown'?(cursor+1)%items.length:cursor<=0?items.length-1:cursor-1;
+    items[cursor].classList.add('current');items[cursor].scrollIntoView({block:'nearest'});
+  }
+};
+finder.onclick=e=>{
+  const r=finder.getBoundingClientRect();if(e.target===finder && (e.clientX<r.left || e.clientX>r.right || e.clientY<r.top || e.clientY>r.bottom))finder.close();
+};
+finder.onclose=()=>{clearTimeout(searchTimer);searchSeq++;results.replaceChildren();queryBox.value='';};
 refresh();

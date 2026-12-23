@@ -20,6 +20,7 @@ enum Route {
     State,
     Chats(String),
     Submit(usize, &'static str),
+    Search(Vec<u8>),
     Control(Vec<u8>),
     Run(Vec<u8>),
     Denied,
@@ -78,17 +79,18 @@ fn route(request: &httparse::Request<'_, '_>, session: &Session) -> Route {
         (Some("GET"), Some(path), 0) if authenticated && api && path.starts_with("/api/chats/") => {
             Route::Chats(path[11..].to_owned())
         }
-        (Some("POST"), Some(path @ ("/api/run" | "/api/control")), n @ 1..=65536)
-            if authenticated && api && origin && json =>
-        {
-            Route::Submit(
-                n,
-                match path {
-                    "/api/run" => "run",
-                    _ => "control",
-                },
-            )
-        }
+        (
+            Some("POST"),
+            Some(path @ ("/api/run" | "/api/control" | "/api/search")),
+            n @ 1..=65536,
+        ) if authenticated && api && origin && json => Route::Submit(
+            n,
+            match path {
+                "/api/run" => "run",
+                "/api/search" => "search",
+                _ => "control",
+            },
+        ),
         _ => Route::Denied,
     }
 }
@@ -118,6 +120,7 @@ async fn read_route(socket: &mut TcpStream, session: &Session) -> io::Result<Rou
                 socket.read_exact(&mut body[used - start..]).await?;
                 return Ok(match control {
                     "run" => Route::Run(body),
+                    "search" => Route::Search(body),
                     _ => Route::Control(body),
                 });
             }
@@ -149,6 +152,20 @@ pub async fn handle(mut socket: TcpStream, session: &Session) -> io::Result<()> 
         Route::Chats(id) => {
             state = session.chats(&id).to_string();
             ("200 OK", "application/json", state.as_str())
+        }
+        Route::Search(body) => {
+            #[derive(serde::Deserialize)]
+            struct Search {
+                query: String,
+                scope: String,
+            }
+            match serde_json::from_slice::<Search>(&body) {
+                Ok(q) => {
+                    state = session.search(&q.query, &q.scope).to_string();
+                    ("200 OK", "application/json", state.as_str())
+                }
+                Err(_) => ("400 Bad Request", "text/plain", "搜索条件无效"),
+            }
         }
         Route::Control(body) => match serde_json::from_slice(&body) {
             Ok(input) => match session.control(input) {
