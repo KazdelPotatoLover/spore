@@ -6,6 +6,7 @@ pub mod config;
 pub mod environment;
 pub mod error;
 pub mod kernel;
+pub mod live;
 pub mod llm;
 pub mod observer;
 pub mod resource;

@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::io::Read;
+use std::path::Path;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -9,6 +11,20 @@ use crate::llm::{FakeModel, Turn};
 use crate::tool::{FixtureTools, Tools};
 
 const MAX_FIXTURE_BYTES: u64 = 64 * 1024;
+
+/// 单题和模拟赛配置使用相同的 4 KiB 文本上限，夹具另有独立上限。
+pub fn read_config(path: &Path) -> Result<String, &'static str> {
+    let mut text = String::new();
+    File::open(path)
+        .map_err(|_| "无法打开配置")?
+        .take(4097)
+        .read_to_string(&mut text)
+        .map_err(|_| "无法读取配置")?;
+    if text.len() > 4096 {
+        return Err("配置超过 4 KiB");
+    }
+    Ok(text)
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]

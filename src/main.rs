@@ -1,15 +1,12 @@
-mod live;
-
+use std::ffi::OsStr;
 use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
-use std::{
-    io::Read,
-    path::{Path, PathBuf},
-};
 
 use spore::agent::{Agent, State};
-use spore::config::Fixture;
+use spore::config::{Fixture, read_config};
+use spore::live;
 use spore::tool::FixtureTools;
 use spore::{
     competition::{simulation::Simulation, strategy::Strategy},
@@ -29,12 +26,12 @@ async fn main() -> ExitCode {
             Err(message) => Err(message),
         },
         [cmd, flag, path, g, goal] if cmd == "run" && flag == "--config" && g == "--goal" => {
-            live::run(Path::new(path), goal, None).await
+            single(Path::new(path), goal, None).await
         }
         [cmd, flag, path, g, goal, e, expected]
             if cmd == "run" && flag == "--config" && g == "--goal" && e == "--expect" =>
         {
-            live::run(Path::new(path), goal, Some(expected)).await
+            single(Path::new(path), goal, Some(expected)).await
         }
         [cmd, flag, path] if (cmd == "simulate" || cmd == "resume") && flag == "--config" => {
             simulate(Path::new(path), cmd == "resume", usize::MAX).await
@@ -66,17 +63,65 @@ struct Config {
     strategy: Strategy,
 }
 
-fn read_config(path: &Path) -> Result<String, &'static str> {
-    let mut text = String::new();
-    File::open(path)
-        .map_err(|_| "无法打开配置")?
-        .take(4097)
-        .read_to_string(&mut text)
-        .map_err(|_| "无法读取配置")?;
-    if text.len() > 4096 {
-        return Err("配置超过 4 KiB");
+async fn single(path: &Path, goal: &OsStr, expected: Option<&OsStr>) -> Result<(), &'static str> {
+    let goal = goal
+        .to_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or("任务目标须为非空文本")?;
+    let expected = expected
+        .map(|value| {
+            value
+                .to_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or("验收答案须为非空文本")
+        })
+        .transpose()?;
+    let config = live::Config::load(path)?;
+    let model = config
+        .client()?
+        .with_api_key(&std::env::var("SPORE_API_KEY").map_err(|_| "未设置 SPORE_API_KEY")?)
+        .map_err(|_| "检查 HTTPS 端点、模型名与凭证格式")?;
+    let report = config
+        .run(
+            &std::sync::Arc::new(Runtime::new(1, 1, 1, 4)?),
+            model,
+            goal,
+            expected,
+            &[],
+            0,
+        )
+        .await?;
+    let live::Report {
+        model_calls: calls,
+        reads,
+        confirmed_tokens: tokens,
+        unreported_calls: missing,
+        answer,
+        issue,
+    } = report;
+    let summary = format!(
+        "model_calls={calls} reads={reads} confirmed_tokens={tokens} unreported_calls={missing}"
+    );
+    match answer {
+        Ok(text) => {
+            let reason = if expected.is_some() {
+                "accepted"
+            } else {
+                "unverified"
+            };
+            println!("{text}");
+            eprintln!("state=completed {summary} reason={reason}");
+            Ok(())
+        }
+        Err(reason) => {
+            eprintln!("state=stopped {summary} reason={reason}");
+            if let Some(issue) = issue {
+                eprintln!("response_issue={issue:?}");
+            }
+            Err("单题停止，未输出答案")
+        }
     }
-    Ok(text)
 }
 
 async fn simulate(path: &Path, resume: bool, limit: usize) -> Result<(), &'static str> {

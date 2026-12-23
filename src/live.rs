@@ -1,110 +1,209 @@
-//! 只在显式指定在线单题时加载模型配置和认证信息。
-use spore::{
+//! 命令行和本地工作台共用的单题装配。配置只读，每题独立创建会话与工具。
+use crate::{
     agent::{Agent, State, Task},
-    llm::{Model, openai::OpenAi},
+    config::read_config,
+    kernel::runtime::Runtime,
+    llm::{
+        Model,
+        openai::{OpenAi, ResponseIssue},
+    },
     tool::{Tools, registry::Registry},
 };
 use std::{
-    ffi::OsStr,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-#[derive(serde::Deserialize)]
+/// 只包含候选回答、固定错误分类和已确认的计数，不返回请求或工具原文。
+pub struct Report {
+    pub answer: Result<String, String>,
+    pub issue: Option<ResponseIssue>,
+    pub model_calls: usize,
+    pub reads: usize,
+    pub confirmed_tokens: u64,
+    pub unreported_calls: usize,
+}
+
+#[derive(Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Config {
+pub struct Config {
     endpoint: String,
     model: String,
     workspace: PathBuf,
-    tools: Option<Vec<String>>,
+    #[serde(default = "read_only")]
+    tools: Vec<String>,
     max_calls: usize,
     max_output_tokens: u64,
 }
 
-pub async fn run(path: &Path, goal: &OsStr, expected: Option<&OsStr>) -> Result<(), &'static str> {
-    let goal = goal
-        .to_str()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or("任务目标须为非空文本")?;
-    let expected = match expected {
-        None => None,
-        Some(value) => Some(
-            value
-                .to_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or("验收答案须为非空文本")?,
-        ),
-    };
-    let config: Config = toml::from_str(&super::read_config(path)?).map_err(
-        |_| "检查单题配置字段 endpoint、model、workspace、tools、max_calls、max_output_tokens",
-    )?;
-    if !(1..=24).contains(&config.max_calls) || !(1..=2048).contains(&config.max_output_tokens) {
-        return Err("max_calls 范围 1–24，max_output_tokens 范围 1–2048");
+fn read_only() -> Vec<String> {
+    vec!["read_text".into()]
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self, &'static str> {
+        let mut config: Config = toml::from_str(&read_config(path)?).map_err(
+            |_| "检查单题配置字段 endpoint、model、workspace、tools、max_calls、max_output_tokens",
+        )?;
+        if !(1..=24).contains(&config.max_calls) || !(1..=2048).contains(&config.max_output_tokens)
+        {
+            return Err("max_calls 范围 1–24，max_output_tokens 范围 1–2048");
+        }
+        let root = path.with_file_name(&config.workspace);
+        if config.workspace.as_os_str().is_empty() || !root.is_dir() {
+            return Err("请单独指定可向模型提供内容的工作目录");
+        }
+        config.workspace = root.canonicalize().map_err(|_| "无法打开单题工作目录")?;
+        let allowed = |name: &str| config.tools.iter().any(|n| n == name);
+        let tools =
+            Registry::new(&config.workspace, &allowed).map_err(|_| "无法打开单题工作目录")?;
+        if config.tools.len() != tools.definitions().len() {
+            return Err("tools 包含重复或未注册的工具名");
+        }
+        Ok(config)
     }
-    let root = path.with_file_name(&config.workspace);
-    if config.workspace.as_os_str().is_empty() || !root.is_dir() {
-        return Err("请单独指定可向模型提供内容的工作目录");
+
+    pub fn workspace(&self) -> &Path {
+        &self.workspace
     }
-    // 旧配置只启用读取；空列表明确禁用全部工具，不随目录扩充自动获得权限。
-    let allowed = |name: &str| {
-        config
-            .tools
-            .as_ref()
-            .map_or(name == "read_text", |names| names.iter().any(|n| n == name))
-    };
-    let mut tools = Registry::new(&root, &allowed).map_err(|_| "无法打开单题工作目录")?;
-    if config
-        .tools
-        .as_ref()
-        .is_some_and(|names| names.len() != tools.definitions().len())
-    {
-        return Err("tools 包含重复或未注册的工具名");
+    pub fn tools(&self) -> &[String] {
+        &self.tools
     }
-    let mut model = OpenAi::new(&config.endpoint, &config.model)
-        .map_err(|_| "无法初始化模型客户端")?
-        .with_api_key(&std::env::var("SPORE_API_KEY").map_err(|_| "未设置 SPORE_API_KEY")?)
-        .map_err(|_| "检查 HTTPS 端点、模型名与凭证格式")?;
-    model.set_output_limit(config.max_output_tokens);
-    let task = Task {
-        id: "single".into(),
-        goal: goal.into(),
-    };
-    let mut agent = Agent::new(
-        &task,
-        config.max_calls,
-        Instant::now() + Duration::from_secs(120),
-    );
-    agent
-        .run(&mut model, &mut tools, Instant::now, |s| {
-            expected.is_none_or(|answer| s.trim() == answer)
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+    pub fn limits(&self) -> (usize, u64) {
+        (self.max_calls, self.max_output_tokens)
+    }
+    pub fn client(&self) -> Result<OpenAi, &'static str> {
+        OpenAi::new(&self.endpoint, &self.model).map_err(|_| "无法初始化模型客户端")
+    }
+
+    /// 每轮可以收紧启动时的授权和预算，但不能扩权。
+    pub fn restricted(
+        &self,
+        tools: &[String],
+        calls: usize,
+        output: u64,
+    ) -> Result<Self, &'static str> {
+        if !(1..=self.max_calls).contains(&calls) || !(1..=self.max_output_tokens).contains(&output)
+        {
+            return Err("请求次数或输出上限超过配置授权");
+        }
+        if tools
+            .iter()
+            .enumerate()
+            .any(|(i, t)| !self.tools.contains(t) || tools[..i].contains(t))
+        {
+            return Err("工具重复或未授权");
+        }
+        Ok(Self {
+            tools: tools.to_vec(),
+            max_calls: calls,
+            max_output_tokens: output,
+            ..self.clone()
         })
-        .await;
-    let (reported, tokens) = model.confirmed_usage();
-    let calls = agent.model_calls();
-    let reads = tools.reads();
-    let missing = calls - reported;
-    let summary = format!(
-        "model_calls={calls} reads={reads} confirmed_tokens={tokens} unreported_calls={missing}"
-    );
-    match agent.state() {
-        State::Completed(text) => {
-            let reason = if expected.is_some() {
-                "accepted"
-            } else {
-                "unverified"
-            };
-            println!("{text}");
-            eprintln!("state=completed {summary} reason={reason}");
-            Ok(())
+    }
+
+    /// 用新客户端或未执行过请求的客户端副本运行一题。报告统计主任务，
+    /// 显式启用的子任务用量由运行时按实际回执汇总。
+    pub async fn run(
+        &self,
+        rt: &Arc<Runtime>,
+        mut model: OpenAi,
+        goal: &str,
+        expected: Option<&str>,
+        dialogue: &[(&str, &str)],
+        reviewers: usize,
+    ) -> Result<Report, &'static str> {
+        if reviewers > 3 || (reviewers != 0 && self.max_calls < reviewers + 3) {
+            return Err("每个子任务预留一次请求，主任务至少需要三次");
         }
-        State::Stopped(reason) => {
-            eprintln!("state=stopped {summary} reason={reason:?}");
-            if let Some(issue) = model.response_issue() {
-                eprintln!("response_issue={issue:?}");
-            }
-            Err("单题停止，未输出答案")
+        if goal.trim().is_empty() {
+            return Err("任务目标须为非空文本");
         }
-        _ => Err("单题未结束"),
+        if model.confirmed_usage().0 != 0 {
+            return Err("单题需要独立的模型用量计数");
+        }
+        if !self.workspace.is_dir()
+            || self.workspace.canonicalize().ok().as_ref() != Some(&self.workspace)
+        {
+            return Err("单题工作目录已改变，请检查后重新启动");
+        }
+        let allowed = |name: &str| self.tools.iter().any(|n| n == name);
+        let tools = Registry::new(&self.workspace, &allowed).map_err(|_| "无法打开单题工作目录")?;
+        model.set_output_limit(self.max_output_tokens);
+        let task = Task {
+            id: "single".into(),
+            goal: goal.into(),
+        };
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut agent =
+            Agent::new(&task, self.max_calls - reviewers, deadline).with_dialogue(dialogue);
+        let validate = |s: &str| expected.is_none_or(|answer| s.trim() == answer);
+        let reads = if reviewers == 0 {
+            let mut tools = tools;
+            rt.run(&mut agent, &mut model, &mut tools, validate)
+                .await
+                .map_err(|_| "单题未取得运行名额")?;
+            tools.reads()
+        } else {
+            use crate::agent::delegation::{Book, Family, Limits};
+            // 一层只读复核：不继承文件、对话、控制工具。每个子任务只准一次请求。
+            let child = model.clone();
+            let book = Book::new(
+                &task.id,
+                Limits {
+                    tokens: reviewers as u64 * 16384,
+                    spent: 0,
+                    in_flight: 0,
+                    active: reviewers,
+                    total: reviewers,
+                    deadline,
+                    permissions: vec![],
+                },
+            )
+            .map_err(|_| "子任务预算无效")?;
+            let mut family =
+                Family::new(rt.clone(), book, tools, move |_| (child.clone(), NoTools))
+                    .and_then(|f| f.with_child_limits(1, self.max_output_tokens))
+                    .map_err(|_| "子任务装配失败")?;
+            rt.run(&mut agent, &mut model, &mut family, validate)
+                .await
+                .map_err(|_| "单题未取得运行名额")?;
+            family.base().reads()
+        };
+        let (reported, tokens) = model.confirmed_usage();
+        let calls = agent.model_calls();
+        let answer = match agent.state() {
+            State::Completed(text) => Ok(text.clone()),
+            State::Stopped(reason) => Err(format!("{reason:?}")),
+            _ => return Err("单题未结束"),
+        };
+        Ok(Report {
+            answer,
+            issue: model.response_issue(),
+            model_calls: calls,
+            reads,
+            confirmed_tokens: tokens,
+            unreported_calls: calls - reported,
+        })
+    }
+}
+
+struct NoTools;
+impl Tools for NoTools {
+    fn definitions(&self) -> &[crate::tool::ToolSpec] {
+        &[]
+    }
+    async fn invoke(&self, c: &crate::tool::ToolCall) -> crate::tool::ToolResult {
+        crate::tool::ToolResult {
+            call_id: c.id.clone(),
+            outcome: Err(crate::tool::ToolError::Denied),
+        }
     }
 }
