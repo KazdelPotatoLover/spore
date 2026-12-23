@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Spore · Agent 工作台</title>
+  <link rel="icon" href="/spore.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+  <script defer src="/chat.js"></script>
+  <script defer src="/preferences.js"></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true"><defs>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2M9 4v16"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0m6 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2zM3 10h18"/></symbol>
+    <symbol id="i-attach" viewBox="0 0 24 24"><path d="M20 11l-8.6 8.5a5.3 5.3 0 0 1-7.5-7.5l9.8-9.3a3.6 3.6 0 0 1 5 5.1l-9.1 9a1.9 1.9 0 0 1-2.7-2.7l8.3-8"/></symbol>
+    <symbol id="i-tool" viewBox="0 0 24 24"><path d="M9 3H5a2 2 0 0 0-2 2v4h6zM15 15h6v6h-6zM3 15h6v6H3zM18 2l4 4-4 4-4-4z"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><path d="M10 8h9q2 0 2 2v9q0 2-2 2h-9q-2 0-2-2v-9q0-2 2-2M15 5V4q0-1-1-1H4q-1 0-1 1v10q0 1 1 1h1"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M5 4h14q2 0 2 2v10q0 2-2 2H9l-5 3V6q0-2 1-2M8 9h8m-8 4h5"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="M3 7l9-5 9 5-9 5zM3 12l9 5 9-5M3 17l9 5 9-5"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M6 18 18 6H8m10 0v10"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></symbol>
+  </defs></svg>
+  <noscript>请启用本地 JavaScript 使用工作台。</noscript>
+  <div id="shell">
+    <button id="shade" hidden aria-label="关闭侧栏"></button>
+    <aside id="sidebar" aria-label="会话管理">
+      <div class="sideTop">
+        <img class="brand" alt="" src="/spore.svg">
+        <b>Spore</b>
+        <button id="collapse" class="square" aria-label="收起侧栏" title="收起侧栏"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg></button>
+      </div>
+      <button id="new" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>新建会话</button>
+      <div class="sideScroll">
+        <div class="line sectionHead"><h2>项目</h2><button id="addProject" class="square" aria-label="添加项目" title="添加项目"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></div>
+        <nav id="projects" aria-label="项目"></nav>
+        <div class="line sectionHead"><h2>最近会话</h2></div>
+        <nav id="history" aria-label="最近会话"></nav>
+      </div>
+      <div class="sideBottom"><button id="openSettings"><svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg>设置</button></div>
+    </aside>
+    <aside id="rail" hidden aria-label="快捷操作"><img src="/spore.svg" alt="Spore" class="brand">
+      <button id="expand" class="square" aria-label="展开侧栏" title="展开侧栏"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg></button><button id="railNew" class="square" aria-label="新建会话" title="新建会话"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button><button id="railFolder" class="square" aria-label="打开项目" title="打开项目"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg></button><button id="railSettings" class="square" aria-label="设置" title="设置"><svg class="icon" aria-hidden="true"><use href="#i-gear"/></svg></button>
+    </aside>
+    <main id="main">
+      <header class="top line">
+        <button id="phoneExpand" class="square" aria-label="展开侧栏" title="展开侧栏"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg></button>
+        <b id="title">新会话</b>
+        <button id="toggleStats" aria-label="运行详情" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg><span>运行详情</span></button>
+      </header>
+      <div id="work" class="start">
+        <div id="messages" hidden role="log" aria-label="当前对话"></div>
+        <div id="intro"><img id="bloom" alt="Spore" src="/spore.svg"><h1>今天想聊些什么？</h1></div>
+        <div class="composeWrap">
+          <div class="composer">
+            <div id="files"></div>
+            <textarea id="goal" rows="2" aria-label="消息" spellcheck="false" autocomplete="off" maxlength="8192" placeholder="给 Spore 发送消息…"></textarea>
+            <div class="toolbar line">
+              <input type="file" id="upload" multiple hidden>
+              <button id="attach" class="square" aria-label="添加文件或选择项目" title="添加文件或选择项目"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
+              <button id="openTools" aria-label="工具设置"><svg class="icon" aria-hidden="true"><use href="#i-tool"/></svg><span id="toolLabel">工具</span></button>
+              <button id="model" aria-label="选择模型" aria-haspopup="true"><span id="modelLabel">选择模型</span><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+              <button id="preview" class="square" aria-label="发送消息" title="发送（Enter）" disabled><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button>
+              <button id="stop" class="square" aria-label="停止执行" title="停止执行" hidden><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg></button>
+            </div>
+            <div id="menu" popover></div>
+          </div>
+          <p id="notice" role="status"></p>
+          <p id="connection" role="alert"></p>
+        </div>
+      </div>
+    </main>
+    <aside id="stats" hidden aria-label="运行详情">
+      <div class="line"><h2>运行详情</h2><button class="square" id="closeStats" aria-label="收起运行详情"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <div class="line"><span id="runInfo">当前会话</span><span id="phase" class="pill">等待消息</span></div>
+      <div id="tree"></div>
+      <div class="figures"><div>模型请求<b id="calls">–</b></div><div>工具调用<b id="toolCount">–</b></div><div>已确认 Token<b id="tokens">–</b></div><div>本轮耗时<b id="duration">–</b></div></div>
+      <p id="receipts"></p><p id="totalUsage"></p>
+      <h3>本轮工具</h3><div id="tools"></div>
+      <h3>实时内存</h3>
+      <div class="readings">
+        <div>进程 RSS<b id="rss">–</b><p id="rssPeak"></p></div>
+        <div>共享 cgroup v2<b id="cgCurrent">–</b><p id="cgLimit"></p><p id="oom"></p></div>
+        <div>系统可用<b id="available">–</b><p id="total"></p></div>
+      </div><p id="sampleTime"></p>
+    </aside>
+  </div>
+  <dialog id="settings" aria-labelledby="settingsTitle">
+    <div class="line"><h2 id="settingsTitle">设置</h2><button class="square" data-close="settings" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <div class="tabs"><button data-tab="models">模型管理</button><button data-tab="folders">项目管理</button><button data-tab="privacy">数据与隐私</button></div>
+    <section id="models"><div class="line"><h3>模型服务</h3><button id="addModel"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加模型</button></div><div id="profiles"></div>
+      <details id="setup"><summary>如何安全接入模型？</summary><p>先在此保存模型和完整 API 地址。只有启动时授权的地址才能使用终端凭证。新地址需在 WSL 终端运行以下命令，把占位符换成已核对的完整地址，再按提示输入密钥。</p><code>bash examples/workbench.sh --endpoint '完整 HTTPS 地址'</code><p>不要在地址、名称或项目文件中填写密钥。保存和切换模型不会调用模型。</p></details>
+    </section>
+    <section id="folders" hidden><div class="line"><h3>本机目录</h3><button id="addFolder"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加项目</button></div><div id="folderList"></div></section>
+    <section id="privacy" hidden><h3>本机数据</h3><p>项目、模型配置和公开问答保存在本机 SQLite 中，最多 32 个会话，每个 32 轮。仅保留附件名，回答可能引用附件内容。移除项目后，旧会话只供回看。</p><button id="clearChats" class="danger">删除全部对话</button></section>
+    <p id="manageError" class="alert" role="alert"></p>
+  </dialog>
+  <dialog id="editor" aria-labelledby="editorTitle">
+    <div class="line"><h2 id="editorTitle"></h2><button class="square" data-close="editor" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <form id="editForm" autocomplete="off"><div id="editFields" class="fields"></div>
+      <p id="editHelp"></p><p id="editError" class="alert" role="alert"></p>
+      <div class="line"><button type="button" id="removeItem" class="danger">移除</button><button id="saveItem" class="primary">保存</button></div>
+    </form>
+  </dialog>
+  <dialog id="toolSettings" aria-labelledby="toolsTitle">
+    <div class="line"><h2 id="toolsTitle">工具与运行限制</h2><button class="square" data-close="toolSettings" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <p id="settingsScope"></p>
+    <section id="limits">
+      <h3>本轮工具权限</h3><div id="grants"></div>
+      <h3>本轮资源上限</h3>
+      <div class="fields">
+        <label>模型请求次数<input id="maxCalls" type="number" min="1" required></label>
+        <label>单次输出 Token<input id="maxOutput" type="number" min="1" required></label>
+        <label>工具并发<input id="parallel" type="number" min="1" max="4" required></label>
+        <label>复核子 Agent 上限<select id="reviewers"><option value="0">关闭</option><option>1</option><option>2</option><option>3</option></select></label>
+      </div>
+      <p>子任务由主 Agent 按需创建，每个预留一次请求，不继承工具或对话。主任务至少保留三次请求。</p>
+    </section>
+    <p id="settingsError" role="alert"></p>
+    <div class="line"><button data-close="toolSettings">取消</button><button class="primary" id="save">应用设置</button></div>
+  </dialog>
+  <dialog id="review" aria-labelledby="reviewTitle">
+    <div class="line"><h2 id="reviewTitle">确认发送</h2><button class="square" data-close="review" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <p id="reviewGoal"></p><p id="reviewScope"></p><p id="warning"></p>
+    <div class="line"><button data-close="review" autofocus>取消</button><button id="confirm" class="primary">确认发送</button></div>
+  </dialog>
+</body>
+</html>

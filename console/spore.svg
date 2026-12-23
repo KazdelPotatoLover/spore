@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-64 -64 128 128">
+  <defs>
+    <linearGradient id="ink" x1="0" y1="1" x2="0" y2="0">
+      <stop stop-color="#8054ed"/><stop offset=".52" stop-color="#4e65f4"/><stop offset="1" stop-color="#39b9d8"/>
+    </linearGradient>
+    <g id="spore" fill="url(#ink)">
+      <path d="M0 -10C-2 -10 -12 -32 -12 -39A12 12 0 0 1 12 -39C12 -32 2 -10 0 -10Z" opacity=".23"/>
+      <circle cy="-15" r="3.4"/>
+      <circle cx="-2.7" cy="-21.7" r="2.35"/><circle cx="2.7" cy="-21.7" r="2.35"/>
+      <circle cx="-5.2" cy="-28" r="2.25"/><circle cy="-28" r="2.35"/><circle cx="5.2" cy="-28" r="2.25"/>
+      <circle cx="-7.5" cy="-34" r="2.05"/><circle cx="-2.5" cy="-34" r="2.15"/><circle cx="2.5" cy="-34" r="2.15"/><circle cx="7.5" cy="-34" r="2.05"/>
+      <circle cx="-9.6" cy="-39.7" r="1.7"/><circle cx="-4.8" cy="-39.7" r="2.05"/><circle cy="-39.7" r="2.05"/><circle cx="4.8" cy="-39.7" r="2.05"/><circle cx="9.6" cy="-39.7" r="1.7"/>
+      <circle cx="-7.5" cy="-45" r="1.7"/><circle cx="-2.5" cy="-45" r="2"/><circle cx="2.5" cy="-45" r="2"/><circle cx="7.5" cy="-45" r="1.7"/>
+      <circle cx="-4.8" cy="-49.6" r="1.4"/><circle cy="-50" r="1.75"/><circle cx="4.8" cy="-49.6" r="1.4"/>
+      <circle cy="-56" r="1.45"/><circle cy="-61" r=".95"/>
+    </g>
+  </defs>
+  <circle r="6.4" fill="#8054ed"/>
+  <use href="#spore" transform="rotate(0)"/>
+  <use href="#spore" transform="rotate(45)"/>
+  <use href="#spore" transform="rotate(90)"/>
+  <use href="#spore" transform="rotate(135)"/>
+  <use href="#spore" transform="rotate(180)"/>
+  <use href="#spore" transform="rotate(225)"/>
+  <use href="#spore" transform="rotate(270)"/>
+  <use href="#spore" transform="rotate(315)"/>
+</svg>

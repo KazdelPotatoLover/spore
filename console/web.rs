@@ -11,6 +11,11 @@ const COMMON: &str = "Connection: close\r\nCache-Control: no-store\r\nX-Content-
 
 enum Route {
     Page,
+    Style,
+    Logo,
+    Script,
+    ChatScript,
+    Preferences,
     Events,
     State,
     Chats(String),
@@ -63,6 +68,11 @@ fn route(request: &httparse::Request<'_, '_>, session: &Session) -> Route {
     }
     match (request.method, request.path, length.unwrap_or(0)) {
         (Some("GET"), Some("/"), 0) => Route::Page,
+        (Some("GET"), Some("/style.css"), 0) => Route::Style,
+        (Some("GET"), Some("/spore.svg"), 0) => Route::Logo,
+        (Some("GET"), Some("/app.js"), 0) => Route::Script,
+        (Some("GET"), Some("/chat.js"), 0) => Route::ChatScript,
+        (Some("GET"), Some("/preferences.js"), 0) => Route::Preferences,
         (Some("GET"), Some("/api/events"), 0) if authenticated => Route::Events,
         (Some("GET"), Some("/api/state"), 0) if authenticated && api => Route::State,
         (Some("GET"), Some(path), 0) if authenticated && api && path.starts_with("/api/chats/") => {
@@ -128,8 +138,13 @@ pub async fn handle(mut socket: TcpStream, session: &Session) -> io::Result<()> 
                 "Set-Cookie: {}; Path=/api; HttpOnly; SameSite=Strict\r\n",
                 session.cookie
             );
-            ("200 OK", "text/plain", "Spore 本地工作台")
+            ("200 OK", "text/html", include_str!("index.html"))
         }
+        Route::Style => ("200 OK", "text/css", include_str!("style.css")),
+        Route::Logo => ("200 OK", "image/svg+xml", include_str!("spore.svg")),
+        Route::Script => ("200 OK", "text/javascript", include_str!("app.js")),
+        Route::ChatScript => ("200 OK", "text/javascript", include_str!("chat.js")),
+        Route::Preferences => ("200 OK", "text/javascript", include_str!("preferences.js")),
         Route::Events => return stream(socket, session).await,
         Route::Chats(id) => {
             state = session.chats(&id).to_string();
