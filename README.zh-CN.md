@@ -2,7 +2,7 @@
 
 **面向内存受限环境的 Rust 多 Agent 运行时。**
 
-[English](README.md) · **简体中文**　|　[快速开始](#快速开始) · [工作原理](#工作原理) · [内存实测](#内存实测) · [接入模型](#接入模型) · [离线模拟赛](#离线模拟赛)
+[English](README.md) · **简体中文**　|　[快速开始](#快速开始) · [本地工作台](#本地控制台) · [工作原理](#工作原理) · [内存实测](#内存实测) · [接入模型](#接入模型) · [离线模拟赛](#离线模拟赛)
 
 在 Spore 的[并发对账测试](tests/openai/research.rs)里，50 个 Agent 读取同一个路径 `archive/1.log`，看到的却是 50 笔不同的金额。它们在一个进程里共用 `find` 和 `read_text` 的定义，每个任务有自己的工作目录、权限和对话历史。
 
@@ -44,7 +44,7 @@ flowchart TD
     Sim["模拟赛"] --- DB[(SQLite)]
     Sim --> Runtime["共享运行时"]
     Runtime --> Agent["Agent 执行循环"]
-    CLI["单题命令行"] --> Agent
+    CLI["单题命令行 / 本地工作台"] --> Runtime
     Agent <--> Model["模型"]
     Agent <--> Tools["已授权工具"]
     Agent --> Check["本地验收"]
@@ -146,7 +146,7 @@ cp target/debug/spore examples/simulation.toml "$d/"
 在 Linux x86-64 上安装静态 glibc 开发库。[Dockerfile](Dockerfile) 直接复制预编译的程序，修改源码后需要重新编译再构建镜像。
 
 ```sh
-RUSTFLAGS=-Ctarget-feature=+crt-static cargo build --locked --release --target x86_64-unknown-linux-gnu
+RUSTFLAGS=-Ctarget-feature=+crt-static cargo build --locked --release --no-default-features --bin spore --target x86_64-unknown-linux-gnu
 docker build -t spore:local .
 docker compose config --quiet
 docker compose run --rm spore simulate --config /etc/spore.toml --pause-after 1
@@ -156,6 +156,29 @@ docker compose run --rm spore resume --config /etc/spore.toml
 [Compose](compose.yaml) 默认禁网、使用只读根目录和非 root 用户，内存上限为 256 MiB。删除容器后，挂载到 `/data` 的命名卷仍保留。数据库写入需要超过 2 GB 的可用空间。再次演示时，为两条运行命令指定同一个新项目名。镜像默认启动模拟赛，不提供正式比赛提交服务。
 
 </details>
+
+## 本地控制台
+
+在 Linux 或 WSL 的项目根目录启动 [Agent 工作台](console/main.rs)：
+
+```sh
+bash examples/workbench.sh
+```
+
+[启动脚本](examples/workbench.sh)默认使用 [deepseek-flash 示例配置](examples/live.toml)。先核对端点，使用已配置的 `SPORE_API_KEY`，或只在本地终端按提示输入（不回显，直接回车跳过）。打开终端打印的地址，默认是 [127.0.0.1:7878](http://127.0.0.1:7878/)，端口被占用时会分配新端口。**打开、预览和刷新都不调用模型。**
+
+1. **新建会话**：左下角「设置 → 模型管理」新增、编辑、停用或删除模型并设置默认项。发送箭头左侧切换模型。普通会话不读目录。Enter 预览，Shift+Enter 换行，消息上限 8192 字节。
+2. **确认发送**：检查模型端点、目录、工具、历史问答轮数和预算。只有确认后才会把消息、上下文、所选附件及工具结果发给模型，可能计费。文本附件仅用于本轮，最多 3 个非空 UTF-8 文件、合计 16 KiB；回答中引用的内容仍可能进入历史。模型回答未经本地验算。
+3. **继续追问**：同一会话发送最近完整、成功的问答对（内部编码合计最多 24 KiB），不重放工具原文。更换模型或端点时须明确确认历史转发；不愿转发请新建会话。更换项目必须新建会话。
+4. **工具和运行详情**：可收紧只读工具、请求和输出上限，调整工具并发（1–4）。收紧后的设置沿用；复核子 Agent 每轮默认关闭，可显式允许 1–3 个，每个预留一次模型请求，不继承对话或工具，主任务至少保留三次。点右上角查看主子任务、回执和内存。工作台一次运行一轮，停止无法撤回已发出的请求。
+5. **项目**：左侧「项目 +」粘贴独立资料目录的 Linux/WSL 绝对路径（Windows 盘符路径按默认挂载转为 `/mnt/盘符/…`）。仅支持服务账号主目录下的子目录、临时资料目录或挂载盘上的独立目录。核对只读授权后在该项目中新建会话。按需查找、读取，不上传整棵目录。隐藏项和常见凭证文件名会被过滤，但仍须只放允许外发的文件。移除项目不删目录，原会话仅供回看。试用时可选启动配置提供的 `examples/live` 绝对路径，询问“请读 entry.txt，按线索核对两笔费用”。
+6. **搜索与外观**：点击侧栏放大镜或按 Ctrl+K，搜索项目名、对话标题或问答内容；方向键选中后回车定位，Esc 关闭。最近 20 个搜索词仅存于当前浏览器来源，可单删或清空。主题在「设置 → 外观」切换，支持跟随系统、白天和黑天。
+
+**凭证和授权**：网页只保存非敏感配置。使用新服务时，先保存模型，再关闭旧实例，运行 `bash examples/workbench.sh --endpoint '核对过的完整 HTTPS 地址'`。仅本次启动明确授权的完整地址能使用终端凭证。也可重复传 `--config` 导入[单题配置](#接入模型)，首次导入后在界面管理。每类最多 16 份。仅将同一把密钥授权给对应的可信服务；本机 HTTP 回环必须由启动配置授权且不带密钥。保存、切换不发请求；「测试」经确认会新建会话并发送一次消息，可能计费。
+
+只在可信单用户机器使用，不转发端口。模型配置、项目和问答保存在 `~/.local/share/spore/workbench.sqlite3`（本地未加密，目录权限 700），可用 `SPORE_DATA_DIR` 指定独立目录。每份资料库同时仅一个实例，最多 32 个会话，每个 32 轮。关闭页面不停止任务；服务重启可恢复历史，不重发请求。可在「设置 → 数据与隐私」清除聊天。运行详情中的内存为进程或系统级读数。
+
+无授权端点时也可运行 `cargo run --locked --features console --example console` 管理本机资料。工作台是独立示例，页面和 HTTP 服务不进入 `spore` 主程序或比赛镜像。
 
 ## 参与开发
 

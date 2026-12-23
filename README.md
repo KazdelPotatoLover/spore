@@ -2,7 +2,7 @@
 
 **A multi-agent runtime for memory-constrained environments, written in Rust.**
 
-**English** · [简体中文](README.zh-CN.md)　|　[Quickstart](#quickstart) · [Architecture](#architecture) · [Memory benchmarks](#memory-benchmarks) · [Live tasks](#live-tasks) · [Simulation](#simulation)
+**English** · [简体中文](README.zh-CN.md)　|　[Quickstart](#quickstart) · [Local console](#local-console) · [Architecture](#architecture) · [Memory benchmarks](#memory-benchmarks) · [Live tasks](#live-tasks) · [Simulation](#simulation)
 
 In Spore’s [ledger test](tests/openai/research.rs), 50 agents read the same path, `archive/1.log`, and each finds a different amount. They run in one process and share the definitions of `find` and `read_text`. Each task keeps its own workspace, permissions, and conversation.
 
@@ -44,7 +44,7 @@ flowchart TD
     Sim["Contest simulator"] --- DB[(SQLite)]
     Sim --> Runtime["Shared runtime"]
     Runtime --> Agent["Agent loop"]
-    CLI["Single-task CLI"] --> Agent
+    CLI["Single task CLI / local console"] --> Runtime
     Agent <--> Model["Model"]
     Agent <--> Tools["Allowed tools"]
     Agent --> Check["Local answer check"]
@@ -146,7 +146,7 @@ The [sample contest](examples/simulation.toml) goes from `paused` to `completed`
 On Linux x86-64, install the static glibc development libraries. The [Dockerfile](Dockerfile) copies a prebuilt binary, so rebuild it after source changes.
 
 ```sh
-RUSTFLAGS=-Ctarget-feature=+crt-static cargo build --locked --release --target x86_64-unknown-linux-gnu
+RUSTFLAGS=-Ctarget-feature=+crt-static cargo build --locked --release --no-default-features --bin spore --target x86_64-unknown-linux-gnu
 docker build -t spore:local .
 docker compose config --quiet
 docker compose run --rm spore simulate --config /etc/spore.toml --pause-after 1
@@ -156,6 +156,27 @@ docker compose run --rm spore resume --config /etc/spore.toml
 [Compose](compose.yaml) disables networking and uses a read-only root filesystem, a non-root user, and a 256 MiB memory limit. The named volume at `/data` persists after container removal. Keep more than 2 GB free for database writes. To repeat the demo, use a fresh Compose project name for both runs. This image starts the simulator, not a contest submission service.
 
 </details>
+
+## Local console
+
+Start the [local workbench](console/main.rs) from the repository root on Linux or WSL:
+
+```sh
+bash examples/workbench.sh
+```
+
+The [launcher](examples/workbench.sh) defaults to [examples/live.toml](examples/live.toml). Check the endpoint first. It uses `SPORE_API_KEY` or prompts privately in the terminal. Press Enter to skip. Open the printed loopback address (normally [127.0.0.1:7878](http://127.0.0.1:7878/); a busy port triggers a new one). **Opening, previewing and refreshing never call the model.**
+
+- **新建会话**: Manage models under **设置 → 模型管理**, then choose one beside the send arrow. Ordinary chats have no directory access. Use **项目 +** to authorize an absolute Linux/WSL path to a separate, shareable directory. Only selected read-only tools are available. Removing a project leaves the files intact and makes its chats read-only. Press Enter to preview (8192 bytes maximum), Shift+Enter for a newline.
+- **确认发送**: Confirm before sending the prompt, recent conversation, attachments and tool results to a model. Charges may apply. Attach up to three nonempty UTF-8 text files (16 KiB combined) per turn. The files are not replayed, but responses may quote them. Live answers are unverified.
+- Follow-ups reuse recent successful question/answer pairs (24 KiB internal JSON budget), not raw tool transcripts. Changing models requires explicit confirmation before sharing history; changing projects requires a new chat. Use Ctrl+K to search projects and messages. The last 20 search terms and the theme preference are local to the browser origin. Use **设置 → 外观** for system, light or dark mode.
+- **工具 / 运行详情**: Narrow tool access and request/output limits or set tool concurrency (1–4). Restrictions carry over. Optional reviewers default to off each turn. Each of 1–3 reviewers reserves one request and inherits no tools or conversation; at least three requests must remain for the parent. Inspect activity, usage receipts and memory. One chat turn runs at a time. Stopping cannot recall requests already sent.
+
+Only exact endpoints approved at launch can use the terminal credential. To authorize a saved model, stop the old instance and run `bash examples/workbench.sh --endpoint '<trusted full HTTPS URL>'`. Alternatively, pass up to 16 trusted `--config` files using the [live task fields](#live-tasks). Only authorize services intended for the same key. HTTP loopback fixtures receive no key. A confirmed model test sends a single message and may incur charges.
+
+Use only on a trusted single-user machine. Do not forward the port. Projects, non-secret model settings and up to 32 conversations of 32 turns each persist in local unencrypted SQLite at `~/.local/share/spore/workbench.sqlite3`. Set `SPORE_DATA_DIR` to choose another private directory (mode 700, one instance per directory). Closing a tab does not stop execution. Restarting restores history without resending messages. **设置 → 数据与隐私** can clear chats.
+
+To manage data without any approved endpoints, run `cargo run --locked --features console --example console`. The web server and assets are separate from the `spore` binary and the Docker image.
 
 ## Development
 
