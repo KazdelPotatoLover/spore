@@ -8,13 +8,17 @@ use std::{
 use tokio::net::TcpListener;
 
 fn launch(endpoint: &str, calls: usize, expected: &str) -> Output {
+    launch_with(endpoint, calls, expected, "")
+}
+
+fn launch_with(endpoint: &str, calls: usize, expected: &str, extra: &str) -> Output {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("work");
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("entry.txt"), "首笔 39，另见 bill.txt").unwrap();
     fs::write(dir.join("bill.txt"), "第二笔 74").unwrap();
     fs::write(tmp.path().join("model.toml"),format!(
-        "endpoint='{endpoint}'\nmodel='deepseek-flash'\nworkspace='work'\nmax_calls={calls}\nmax_output_tokens=256"
+        "endpoint='{endpoint}'\nmodel='deepseek-flash'\nworkspace='work'\nmax_calls={calls}\nmax_output_tokens=256\n{extra}"
     )).unwrap();
     Command::new(env!("CARGO_BIN_EXE_spore"))
         .env_clear()
@@ -31,6 +35,34 @@ fn launch(endpoint: &str, calls: usize, expected: &str) -> Output {
         ])
         .output()
         .unwrap()
+}
+
+#[tokio::test]
+async fn incomplete_response_reports_usage_and_category_without_accepting_partial_text() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/responses", listener.local_addr().unwrap());
+    let child = tokio::task::spawn_blocking(move || launch(&endpoint, 4, "113"));
+    let server = async {
+        let (socket, _, _) = receive_checked(&listener, Some("Bearer test-only")).await;
+        send(socket,200,&json!({
+            "status":"incomplete", "incomplete_details":{"reason":"max_output_tokens"},
+            "usage":{"input_tokens":40,"output_tokens":256},
+            "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"113"}]}],
+            "error":{"message":"不可回显"}
+        })).await;
+    };
+    let (out, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(child, server)
+    })
+    .await
+    .unwrap();
+    let out = out.unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    let log = String::from_utf8(out.stderr).unwrap();
+    assert!(log.contains("model_calls=1 reads=0 confirmed_tokens=296 unreported_calls=0"));
+    assert!(log.contains("reason=Model(Protocol)"));
+    assert!(log.contains("response_issue=MaxOutputTokens"));
+    assert!(!log.contains("test-only") && !log.contains("113") && !log.contains("不可回显"));
 }
 
 #[tokio::test]
@@ -108,6 +140,50 @@ async fn cli_stops_at_budget_and_keeps_rejected_text_off_stdout() {
     assert!(err.contains("RejectedAnswer"));
     assert!(!err.contains("wrong-answer"));
     assert!(err.contains("unreported_calls=1"));
+}
+
+#[tokio::test]
+async fn cli_only_advertises_selected_tools_and_rejects_bad_lists() {
+    for (config, expected) in [
+        ("tools=[]", vec![]),
+        ("tools=['find']", vec!["find"]),
+        ("tools=['read_text','find']", vec!["read_text", "find"]),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/responses", listener.local_addr().unwrap());
+        let child = tokio::task::spawn_blocking(move || launch_with(&endpoint, 1, "113", config));
+        let server = async {
+            let (socket, body, _) = receive_checked(&listener, Some("Bearer test-only")).await;
+            let specs = body["tools"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            assert_eq!(
+                specs
+                    .iter()
+                    .map(|t| t["name"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert!(specs.iter().all(|t| t["strict"] == false));
+            if expected.is_empty() {
+                assert!(body.get("tools").is_none());
+            }
+            send(socket,200,&json!({"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"113"}]}]})).await;
+        };
+        let (output, ()) = tokio::time::timeout(Duration::from_secs(4), async {
+            tokio::join!(child, server)
+        })
+        .await
+        .unwrap();
+        assert!(output.unwrap().status.success());
+    }
+    for invalid in ["tools=['find','find']", "tools=['not_registered']"] {
+        let o = launch_with("http://127.0.0.1/responses", 1, "113", invalid);
+        assert!(!o.status.success() && o.stdout.is_empty());
+        let err = String::from_utf8(o.stderr).unwrap();
+        assert!(err.contains("tools") && !err.contains("model_calls="));
+    }
 }
 
 #[test]

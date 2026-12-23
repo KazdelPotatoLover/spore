@@ -11,6 +11,8 @@ use tokio::net::{TcpListener, TcpStream};
 
 #[path = "openai/live.rs"]
 mod live;
+#[path = "openai/research.rs"]
+mod research;
 #[path = "openai/responses.rs"]
 mod responses;
 #[path = "openai/sessions.rs"]

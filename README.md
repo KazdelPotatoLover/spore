@@ -18,9 +18,18 @@ bash examples/check-live.sh
 自定义任务使用 `target/release/spore run --config <文件> --goal <目标> [--expect <答案>]`，需事先配置环境变量。只使用可信配置：
 
 - `endpoint` 是完整 HTTPS 地址。路径以 `/responses` 结尾时请求流式 Responses，收齐后按完整终态处理；其他路径使用非流式 Chat Completions。不自动切换协议或 `model`。
-- `workspace` 的相对路径按配置文件所在目录解析。只提供 `read_text`，每次最多读取 1024 字节。使用独立资料目录，不要指向整个仓库或用户主目录。
+- `workspace` 的相对路径按配置文件所在目录解析。只放可外发的资料，运行中不要改动目录，不要指向整个仓库或用户主目录。
+- `tools` 可选。省略时仍只开放 `read_text`；`tools = []` 不向模型提供工具；确需查找资料时设 `tools = ["read_text", "find"]`。重复或未知名称会在联网前报错。目录和权限按任务隔离，工具定义进程内共享。
 - `max_calls` 为 1–24，`max_output_tokens` 为 1–2048。每次请求限时 30 秒，整个任务 120 秒。标准错误报告请求数、成功读取数、已确认的输入和输出 Token 合计（`confirmed_tokens`）和缺少用量的请求数（`unreported_calls`）。缺回执不代表免费，这些限制不是金额上限。
 - `--expect` 仅在本地去除首尾空白后精确比对，不发送标准答案。候选未通过时可在预算内纠正，最终失败不输出答案。省略时，标准输出仍给出模型答案，但诊断标为 `reason=unverified`。
+
+### 查找与分页读取
+
+- `read_text(path, offset?, limit?)`：从 UTF-8 字符边界开始，字节偏移默认 0，单页 1–1024 字节，默认 1024。若 `truncated=true`，用返回的 `next_offset` 续读，不要自行累加页长。页首切进字符或页长放不下一个完整字符时会拒绝。
+- `find(path?, pattern?, content?, limit?)`：不带筛选时列一层目录，默认从工作区根开始；带筛选时递归查找。文件名和正文均按区分大小写的非空子串匹配，各最多 128 字节，不解释为正则或通配符。只授权 `find` 时可以列目录和查文件名；查正文还需 `read_text`。只返回相对路径、类型和正文首次命中的字节偏移，可直接传给 `read_text`。
+- 每次查找最多深入 4 层子目录、检查 256 个目录项、扫描共 1 MiB 正文。遍历时跳过符号链接。默认返回 8 项，最多 16 项，路径合计最多 1024 字节。`truncated=true` 表示结果可能不全，先缩小目录或筛选范围。`reads` 只统计成功的 `read_text` 调用，包含续页，不含搜索。
+
+不使用密钥即可验证：[50 路离线对账题](tests/openai/research.rs)使用本地 HTTP 夹具，每题一次查找、十次读取、一次最终回答。运行 `cargo test --locked --offline --test openai research:: -- --nocapture`，资源数据见[内存复测](docs/RESOURCES.md)。
 
 ## 离线单题
 

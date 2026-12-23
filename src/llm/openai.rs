@@ -1,5 +1,6 @@
 //! 根据显式端点选择 Chat Completions 或 Responses。离线夹具不会创建客户端。
 mod responses;
+pub use responses::ResponseIssue;
 use std::time::Duration;
 
 use reqwest::{
@@ -30,6 +31,7 @@ pub struct OpenAi {
     authorization: Option<HeaderValue>,
     model: String,
     usage: Option<Usage>,
+    response_issue: Option<ResponseIssue>,
     reported: usize,
     tokens: u64,
     retry_after: Option<Duration>,
@@ -50,6 +52,7 @@ impl OpenAi {
             authorization: None,
             model: model.into(),
             usage: None,
+            response_issue: None,
             reported: 0,
             tokens: 0,
             retry_after: None,
@@ -83,6 +86,11 @@ impl OpenAi {
         self.usage
     }
 
+    /// 最近一次 Responses 协议错误的脱敏分类。每次发起请求时重置。
+    pub fn response_issue(&self) -> Option<ResponseIssue> {
+        self.response_issue
+    }
+
     /// 返回本客户端收到用量的请求数及其合计 Token，不估算缺失回执。
     pub fn confirmed_usage(&self) -> (usize, u64) {
         (self.reported, self.tokens)
@@ -97,14 +105,24 @@ struct Body<'a> {
     max_tokens: Option<u64>,
     #[serde(serialize_with = "messages")]
     messages: Request<'a>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    tools: Vec<Definition<'a>>,
+    #[serde(
+        skip_serializing_if = "<[ToolSpec]>::is_empty",
+        serialize_with = "definitions"
+    )]
+    tools: &'a [ToolSpec],
 }
 
 #[derive(Serialize)]
 struct Definition<'a> {
     r#type: &'static str,
     function: &'a ToolSpec,
+}
+
+fn definitions<S: Serializer>(tools: &[ToolSpec], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(tools.iter().map(|function| Definition {
+        r#type: "function",
+        function,
+    }))
 }
 
 #[derive(Serialize)]
@@ -251,6 +269,7 @@ impl Model for OpenAi {
 
     async fn respond(&mut self, request: Request<'_>) -> Result<Turn, ModelError> {
         self.usage = None;
+        self.response_issue = None;
         self.retry_after = None;
         let mut outgoing = self.client.post(self.url.clone());
         if let Some(auth) = &self.authorization {
@@ -269,14 +288,7 @@ impl Model for OpenAi {
                 stream: false,
                 max_tokens: self.output_limit,
                 messages: request,
-                tools: request
-                    .tools
-                    .iter()
-                    .map(|function| Definition {
-                        r#type: "function",
-                        function,
-                    })
-                    .collect(),
+                tools: request.tools,
             })
         };
         let response = outgoing.send().await?;
@@ -300,17 +312,18 @@ impl Model for OpenAi {
             }
             bytes.extend_from_slice(&chunk);
         }
-        let (turn, usage) = if responses {
-            let (turn, usage) = responses::parse(&bytes).ok_or(ModelError::Protocol)?;
-            (Some(turn), usage)
+        let turn = if responses {
+            responses::parse(&bytes, &mut self.usage)
+                .inspect_err(|issue| self.response_issue = Some(*issue))
+                .ok()
         } else {
             let Reply {
                 choices: [choice],
                 usage,
             } = serde_json::from_slice(&bytes).map_err(|_| ModelError::Protocol)?;
-            (choice.turn(), usage)
+            self.usage = usage;
+            choice.turn()
         };
-        self.usage = usage;
         if let Some(tokens) = self.billed_tokens() {
             self.tokens = self
                 .tokens

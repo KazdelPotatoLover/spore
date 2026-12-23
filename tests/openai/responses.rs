@@ -3,7 +3,10 @@ use serde_json::{Value, json};
 use spore::{
     agent::{Agent, State},
     config::Fixture,
-    llm::{Model, ModelError, Request, openai::OpenAi},
+    llm::{
+        Model, ModelError, Request,
+        openai::{OpenAi, ResponseIssue},
+    },
     tool::FixtureTools,
 };
 use std::time::{Duration, Instant};
@@ -93,6 +96,76 @@ async fn responses_round_trip_uses_call_id_and_only_public_history() {
         ),
         (1, 2, Some(41))
     );
+}
+
+#[tokio::test]
+async fn rejected_terminals_keep_only_confirmed_usage() {
+    let (listener, mut model) = setup().await;
+    let incomplete = json!({"type":"response.incomplete","response":{
+        "status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},
+        "usage":{"input_tokens":63,"output_tokens":512},
+        "output":[{"type":"function_call","name":"read_text","call_id":"a","arguments":"{}"}]
+    }});
+    let bad_call = completed(
+        json!([{"type":"function_call","call_id":"b","name":"read_text","arguments":"{"}]),
+    );
+    let failed = json!({"type":"response.failed","response":{
+        "status":"failed","usage":{"input_tokens":12,"output_tokens":0},
+        "error":{"message":"不可回显的网关消息"}
+    }});
+    for (event, issue, expected) in [
+        (incomplete, ResponseIssue::MaxOutputTokens, (1, 575)),
+        (bad_call, ResponseIssue::InvalidToolCall, (2, 616)),
+        (failed, ResponseIssue::Failed, (3, 628)),
+        (
+            json!({"type":"response.output_text.delta","delta":"879"}),
+            ResponseIssue::MissingTerminal,
+            (3, 628),
+        ),
+    ] {
+        let server = async {
+            let (socket, _, _) = receive(&listener).await;
+            stream(socket, &[event]).await;
+        };
+        let (result, ()) = tokio::join!(model.respond(Request::default()), server);
+        assert_eq!(result, Err(ModelError::Protocol));
+        assert_eq!(model.response_issue(), Some(issue));
+        assert_eq!(model.confirmed_usage(), expected);
+    }
+    assert!(model.usage().is_none());
+    let server =
+        async {
+            let (socket, _, _) = receive(&listener).await;
+            send(socket,200,&json!({"status":"completed","output":[{
+            "type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]
+        }]})).await;
+        };
+    let (result, ()) = tokio::join!(model.respond(Request::default()), server);
+    assert!(result.is_ok());
+    assert_eq!(model.response_issue(), None);
+    assert_eq!(model.confirmed_usage(), (3, 628));
+}
+
+#[tokio::test]
+async fn empty_sse_heartbeat_before_split_terminal_is_not_an_answer() {
+    let (listener, mut model) = setup().await;
+    let server = async {
+        let (mut socket, _, _) = receive(&listener).await;
+        let response = json!({"status":"completed","usage":{"input_tokens":20,"output_tokens":2},
+            "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"879"}]}]});
+        let wire = format!(
+            concat!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                ": keepalive\r\ndata:\r\n\r\nevent: response.completed\r\n",
+                "data: {{\"type\":\"response.completed\",\r\ndata: \"response\":{}}}\r\n\r\ndata: [DONE]\r\n\r\n"
+            ),
+            response
+        );
+        socket.write_all(wire.as_bytes()).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(model.respond(Request::default()), server);
+    assert_eq!(result, Ok(spore::llm::Turn::Final { text: "879".into() }));
+    assert_eq!(model.confirmed_usage(), (1, 22));
 }
 
 #[tokio::test]
