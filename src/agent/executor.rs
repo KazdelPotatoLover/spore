@@ -274,6 +274,9 @@ impl Agent<'_> {
                     self.state = State::Stopped(StopReason::MismatchedResult);
                 } else {
                     self.latest.assistant = assistant;
+                    if let Some(answer) = tools.completed_answer() {
+                        self.state = State::Completed(answer);
+                    }
                 }
             }
         }

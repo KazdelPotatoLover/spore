@@ -535,4 +535,11 @@ impl<P: Platform + 'static> Tools for CompetitionTools<P> {
                 .await;
         }
     }
+
+    fn completed_answer(&self) -> Option<String> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|st| st.accepted_answer.clone())
+    }
 }

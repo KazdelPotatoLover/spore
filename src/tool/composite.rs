@@ -61,6 +61,12 @@ impl<A: Tools + Send, B: Tools + Send> Tools for Composite<A, B> {
         self.second.finish().await;
     }
 
+    fn completed_answer(&self) -> Option<String> {
+        self.first
+            .completed_answer()
+            .or_else(|| self.second.completed_answer())
+    }
+
     fn independent(&self, call: &ToolCall) -> bool {
         if self.in_first(&call.name) {
             self.first.independent(call)

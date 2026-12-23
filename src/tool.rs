@@ -71,6 +71,10 @@ pub trait Tools: Sync {
     fn finish(&mut self) -> impl Future<Output = ()> + Send {
         std::future::ready(())
     }
+    /// 若外部权威工具（如判题提交）已确认任务完成，返回最终结果以立即结题，避免多余轮次。
+    fn completed_answer(&self) -> Option<String> {
+        None
+    }
     fn independent(&self, _call: &ToolCall) -> bool {
         false
     }

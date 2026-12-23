@@ -458,17 +458,14 @@ where
     persist_record(&store, &config.run_id, "running", &running_record);
 
     let validator_state = sub_state.clone();
-    // 只有当平台通过 submit_answer 确认 Accepted 后，才认可候选终态，防止模型空口编造答案。
+    // 只要平台已确认 Accepted，任意非空终态均通过（且 `tools.completed_answer()` 会在提交当轮直接结题）。
     let run_res = runtime
         .run(&mut agent, &mut model, &mut tools, move |candidate| {
-            let trimmed = candidate.trim();
-            validator_state
-                .lock()
-                .ok()
-                .and_then(|st| st.accepted_answer.clone())
-                .is_some_and(|accepted| {
-                    !trimmed.is_empty() && (trimmed == accepted || trimmed.contains(&accepted))
-                })
+            !candidate.trim().is_empty()
+                && validator_state
+                    .lock()
+                    .ok()
+                    .is_some_and(|st| st.accepted_answer.is_some())
         })
         .await;
 

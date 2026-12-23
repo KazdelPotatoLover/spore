@@ -117,8 +117,9 @@ async fn headless_runner_completes_persists_and_resumes_without_rerunning_solved
     assert_eq!(summary.solved, 3);
     assert_eq!(summary.total, 3);
     assert_eq!(summary.score.as_ref().unwrap().net, 800);
+    // 平台在 submit_answer 当轮确认 Accepted 后立即结题，不再浪费额外模型轮次。
     let first_calls = calls.load(Ordering::SeqCst);
-    assert_eq!(first_calls, 6);
+    assert_eq!(first_calls, 3);
 
     // 只读状态查询不阻塞且反映完整进度
     let snap = Runner::inspect(&cfg.database, &cfg.run_id).unwrap();
