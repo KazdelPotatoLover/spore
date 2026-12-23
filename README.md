@@ -31,6 +31,18 @@ bash examples/check-live.sh
 
 不使用密钥即可验证：[50 路离线对账题](tests/openai/research.rs)使用本地 HTTP 夹具，每题一次查找、十次读取、一次最终回答。运行 `cargo test --locked --offline --test openai research:: -- --nocapture`，资源数据见[内存复测](docs/RESOURCES.md)。
 
+### 独立对账样例
+
+在 Linux / WSL 仓库根目录运行 [验收脚本](examples/check-ledger.sh)。脚本用 Cargo 离线构建[对账程序](examples/ledger.rs)；首次使用如缺少依赖，先运行一次 `cargo fetch --locked`。无参数或传入 `--self-check` 都不会调用模型：
+
+```sh
+bash examples/check-ledger.sh
+```
+
+程序在临时目录生成 5 份有效账单和 2 份干扰文件，调用真实的 `find` 和 `read_text`，按命中偏移读取、按下一页偏移续读，共 10 次读取，净额应为 **879**。这是资料和工具自检，不测试模型推理。
+
+**可选，联网且可能计费**：确认 [live.toml](examples/live.toml) 中的端点和模型可信后，运行 `bash examples/check-ledger.sh --live --max-output-tokens 2048`。认证方式同在线单题。只复用该配置的端点和模型，向模型发送本题目标和临时资料的工具结果。最多 12 次请求（含重试）、120 秒；单次输出默认 512 Token，可显式指定 1–2048。验收同时要求答案为 879、查找有命中、五份账单均按续页偏移读到退款额。`find_evidence` 统计回填的非空命中证据，重试时可能重复，不等于执行次数。只有 `complete_bills=5/5`、`reason=accepted` 且退出码为 0 才通过。
+
 ## 离线单题
 
 在仓库根目录执行：
