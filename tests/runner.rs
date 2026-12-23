@@ -99,6 +99,8 @@ async fn headless_runner_completes_persists_and_resumes_without_rerunning_solved
         context_bytes: 64 * 1024,
         output_bytes: 8192,
         allow_envs: false,
+        max_active_envs: None,
+        max_waves: 1,
         hint_budget: 0,
         max_submissions_per_task: 3,
         only_question: None,
@@ -141,4 +143,199 @@ async fn headless_runner_completes_persists_and_resumes_without_rerunning_solved
         .unwrap();
     assert_eq!(resumed.solved, 3);
     assert_eq!(calls.load(Ordering::SeqCst), first_calls);
+}
+
+struct WaveCheckModel {
+    question_id: String,
+    wave_attempt: usize,
+    saw_handoff: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl Model for WaveCheckModel {
+    async fn respond(&mut self, request: Request<'_>) -> Result<Turn, ModelError> {
+        if self.question_id == "A" && self.wave_attempt == 2 {
+            *self.saw_handoff.lock().unwrap() = Some(request.goal.to_owned());
+        }
+        let answer = match (self.question_id.as_str(), self.wave_attempt) {
+            // 第一波 A 提交错误答案并耗尽轮次；第二波应收到工作区产物与续攻提示并提交正确答案。
+            ("A", 1) => "wrong-guess",
+            ("A", _) => "338350",
+            ("B", _) => "42",
+            ("C", _) => "18",
+            _ => "0",
+        };
+        Ok(Turn::ToolCalls {
+            calls: vec![ToolCall {
+                id: format!("sub-{}-{}", self.question_id, self.wave_attempt),
+                name: "submit_answer".into(),
+                arguments: json!({"answer": answer}),
+            }],
+            text: None,
+        })
+    }
+}
+
+struct WaveAssembler {
+    attempts_a: Arc<AtomicUsize>,
+    saw_handoff: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl TaskAssembler for WaveAssembler {
+    type Model = WaveCheckModel;
+    type LocalTools = Registry<'static>;
+
+    fn assemble(
+        &self,
+        ctx: &TaskContext<'_>,
+    ) -> Result<AssembledTask<Self::Model, Self::LocalTools>, String> {
+        let wave_attempt = if ctx.question.id == "A" {
+            let n = self.attempts_a.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                fs::write(ctx.workspace.join("notes.txt"), "prior-work")
+                    .map_err(|e| e.to_string())?;
+            }
+            n
+        } else {
+            1
+        };
+        let reg = Registry::with_allowed_list(&ctx.workspace, ["read_text".into()])
+            .map_err(|e| e.to_string())?;
+        Ok(AssembledTask {
+            model: WaveCheckModel {
+                question_id: ctx.question.id.clone(),
+                wave_attempt,
+                saw_handoff: self.saw_handoff.clone(),
+            },
+            tools: reg,
+            system: None,
+            goal: ctx.question.description.clone(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn multi_wave_retries_unsolved_with_handoff_and_queues_env_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake: FakeCompetition =
+        serde_json::from_str(include_str!("fixtures/contest.json")).unwrap();
+    let platform = Arc::new(FakePlatform::new(fake, None).with_poll_step_ms(15));
+    let attempts_a = Arc::new(AtomicUsize::new(0));
+    let saw_handoff = Arc::new(std::sync::Mutex::new(None));
+    let assembler = Arc::new(WaveAssembler {
+        attempts_a: attempts_a.clone(),
+        saw_handoff: saw_handoff.clone(),
+    });
+
+    let cfg = RunnerConfig {
+        run_id: "multi-wave-1".into(),
+        database: dir.path().join("state.db"),
+        workspace_root: dir.path().join("ws"),
+        strategy: Strategy::Dynamic,
+        max_agents: 3,
+        max_execution: 3,
+        max_models: 4,
+        max_tools: 4,
+        max_rounds_per_task: 1,
+        task_timeout: Duration::from_secs(10),
+        context_bytes: 64 * 1024,
+        output_bytes: 8192,
+        allow_envs: false,
+        max_active_envs: Some(1),
+        max_waves: 2,
+        hint_budget: 0,
+        max_submissions_per_task: 4,
+        only_question: None,
+        max_tasks: None,
+        db_reserve_bytes: None,
+    };
+
+    let summary = Runner::execute(cfg, platform.clone(), assembler, None)
+        .await
+        .unwrap();
+    assert_eq!(summary.solved, 3);
+    assert_eq!(attempts_a.load(Ordering::SeqCst), 2);
+    let task_a = summary.tasks.iter().find(|t| t.question_id == "A").unwrap();
+    assert_eq!(task_a.status, "completed");
+    // 第一波 1 次错提 + 第二波 1 次正确提交，跨波次幂等键不冲突且次数累计准确。
+    assert_eq!(task_a.submissions, 2);
+    assert_eq!(task_a.model_calls, 2);
+    let handoff = saw_handoff.lock().unwrap().clone().unwrap();
+    assert!(handoff.contains("第 2 轮接力续攻"));
+    assert!(handoff.contains("RoundLimit"));
+    assert!(handoff.contains("notes.txt"));
+
+    // 验证 LeaseCoordinator 满槽平滑排队：第 2 个并发 open 等待第 1 个 close 后立即成功。
+    struct EnvStubPlatform {
+        seq: AtomicUsize,
+    }
+    impl spore::competition::platform::Platform for EnvStubPlatform {
+        async fn fetch_paper(
+            &self,
+        ) -> Result<spore::competition::adapter::Paper, spore::competition::platform::PlatformError>
+        {
+            Err(spore::competition::platform::PlatformError::Unsupported)
+        }
+        async fn submit(
+            &self,
+            _question_id: &str,
+            _idempotency_key: &str,
+            _answer: &str,
+        ) -> Result<
+            spore::competition::platform::SubmitReceipt,
+            spore::competition::platform::PlatformError,
+        > {
+            Err(spore::competition::platform::PlatformError::Unsupported)
+        }
+        async fn open_instance(
+            &self,
+            question_id: &str,
+        ) -> Result<
+            spore::competition::platform::InstanceInfo,
+            spore::competition::platform::PlatformError,
+        > {
+            let n = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(spore::competition::platform::InstanceInfo {
+                question_id: question_id.to_owned(),
+                external_ref: n.to_string(),
+                endpoint: format!("http://127.0.0.1:{}", 18000 + n),
+                expires_at_ms: None,
+            })
+        }
+        async fn close_instance(
+            &self,
+            _question_id: &str,
+            _external_ref: &str,
+        ) -> Result<(), spore::competition::platform::PlatformError> {
+            Ok(())
+        }
+    }
+
+    let env_plat = Arc::new(EnvStubPlatform {
+        seq: AtomicUsize::new(0),
+    });
+    let db_path = dir.path().join("lease_queue.db");
+    let mut store = spore::storage::sqlite::Store::open(&db_path).unwrap();
+    store.start("lease-run", i64::MAX, 0, &["A", "B"]).unwrap();
+    let coord = Arc::new(
+        spore::competition::tools::LeaseCoordinator::new(
+            Arc::new(std::sync::Mutex::new(store)),
+            "lease-run".into(),
+            0,
+            None,
+        )
+        .with_env_limit(1, Duration::from_secs(2)),
+    );
+    assert!(coord.reconcile(env_plat.as_ref()).await.unwrap());
+    let first = coord.open(env_plat.as_ref(), "A").await.unwrap();
+    assert_eq!(first.lease.epoch, 1);
+
+    let coord_wait = coord.clone();
+    let plat_wait = env_plat.clone();
+    let waiter = tokio::spawn(async move { coord_wait.open(plat_wait.as_ref(), "B").await });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(!waiter.is_finished());
+    assert!(coord.close(env_plat.as_ref(), "A").await.unwrap());
+    let second = waiter.await.unwrap().unwrap();
+    assert_eq!(second.lease.epoch, 2);
+    assert!(coord.close(env_plat.as_ref(), "B").await.unwrap());
 }

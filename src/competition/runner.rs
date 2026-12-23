@@ -35,6 +35,8 @@ pub struct RunnerConfig {
     pub context_bytes: usize,
     pub output_bytes: usize,
     pub allow_envs: bool,
+    pub max_active_envs: Option<usize>,
+    pub max_waves: usize,
     pub hint_budget: u32,
     pub max_submissions_per_task: usize,
     pub only_question: Option<String>,
@@ -186,12 +188,16 @@ impl Runner {
         }
 
         let store = Arc::new(Mutex::new(store));
-        let leases = Arc::new(LeaseCoordinator::new(
+        let mut lease_coord = LeaseCoordinator::new(
             store.clone(),
             config.run_id.clone(),
             config.hint_budget,
             observer.clone(),
-        ));
+        );
+        if let Some(limit) = config.max_active_envs {
+            lease_coord = lease_coord.with_env_limit(limit, Duration::from_secs(20));
+        }
+        let leases = Arc::new(lease_coord);
         if config.allow_envs {
             let reconciled = leases.reconcile(platform.as_ref()).await?;
             if !reconciled {
@@ -223,64 +229,121 @@ impl Runner {
             });
         }
 
-        // 按策略顺序排好待执行题目，跳过恢复前或平台侧已完成的题。
-        let ordered = order_questions(&paper, &questions, config.strategy);
-        let mut pending: Vec<Question> = ordered
-            .into_iter()
-            .filter(|q| {
-                if platform.is_completed(&q.id) {
-                    records.entry(q.id.clone()).or_insert_with(|| TaskRecord {
-                        question_id: q.id.clone(),
-                        name: q.name.clone(),
-                        kind: q.kind.clone(),
-                        points: q.points,
-                        status: "completed".into(),
-                        model_calls: 0,
-                        submissions: 0,
-                        accepted_answer: None,
-                        stop_reason: None,
-                    });
-                    return false;
-                }
-                records.get(&q.id).is_none_or(|r| r.status != "completed")
-            })
-            .collect();
+        // 按策略顺序排好待执行题目，限定目标题集并在剩余比赛时间内按多波次推进。
+        let mut ordered = order_questions(&paper, &questions, config.strategy);
         if let Some(limit) = config.max_tasks {
-            pending.truncate(limit);
+            ordered.truncate(limit);
         }
-
+        let run_started = Instant::now();
+        let wall_deadline = (paper.deadline_ms >= 5_000)
+            .then(|| run_started + Duration::from_millis(paper.deadline_ms));
+        let settle_reserve =
+            Duration::from_millis(paper.deadline_ms / 40).min(Duration::from_secs(45));
+        let max_waves = config.max_waves.max(1);
         let concurrency = config.max_agents.max(1);
-        let mut set: JoinSet<TaskRecord> = JoinSet::new();
 
-        while !pending.is_empty() || !set.is_empty() {
-            while set.len() < concurrency
-                && let Some(question) = pending.first().cloned()
-            {
-                pending.remove(0);
-                let cfg = config.clone();
-                let plat = platform.clone();
-                let asm = assembler.clone();
-                let rt = runtime.clone();
-                let lease_coord = leases.clone();
-                let db = store.clone();
-                let obs = observer.clone();
-                set.spawn(async move {
-                    run_one(cfg, plat, asm, rt, lease_coord, db, obs, question).await
+        for wave in 1..=max_waves {
+            let mut pending: Vec<Question> = ordered
+                .iter()
+                .filter(|q| {
+                    if platform.is_completed(&q.id) {
+                        records.entry(q.id.clone()).or_insert_with(|| TaskRecord {
+                            question_id: q.id.clone(),
+                            name: q.name.clone(),
+                            kind: q.kind.clone(),
+                            points: q.points,
+                            status: "completed".into(),
+                            model_calls: 0,
+                            submissions: 0,
+                            accepted_answer: None,
+                            stop_reason: None,
+                        });
+                        return false;
+                    }
+                    records.get(&q.id).is_none_or(|r| r.status != "completed")
+                })
+                .cloned()
+                .collect();
+            if pending.is_empty() {
+                break;
+            }
+            if wave > 1 {
+                if let Some(deadline) = wall_deadline
+                    && deadline.saturating_duration_since(Instant::now()) <= settle_reserve
+                {
+                    break;
+                }
+                // 续攻波次优先重跑前一轮因轮次/超时中断的在研题目，保留策略内分值序。
+                pending.sort_by_key(|q| wave_retry_rank(records.get(&q.id)));
+            }
+            if let Some(obs) = &observer {
+                let remaining_ms = wall_deadline
+                    .map(|d| d.saturating_duration_since(Instant::now()).as_millis() as u64);
+                obs.record(ObsEvent::Competition {
+                    run_id: config.run_id.clone(),
+                    task_id: None,
+                    phase: "wave_started".into(),
+                    detail: json!({
+                        "wave": wave,
+                        "pending": pending.len(),
+                        "remaining_ms": remaining_ms,
+                    }),
                 });
             }
-            if let Some(joined) = set.join_next().await {
-                match joined {
-                    Ok(rec) => {
-                        records.insert(rec.question_id.clone(), rec);
+
+            let mut set: JoinSet<TaskRecord> = JoinSet::new();
+            while !pending.is_empty() || !set.is_empty() {
+                while set.len() < concurrency && !pending.is_empty() {
+                    if let Some(deadline) = wall_deadline
+                        && deadline.saturating_duration_since(Instant::now()) <= settle_reserve
+                    {
+                        pending.clear();
+                        break;
                     }
-                    Err(err) => {
-                        if let Some(obs) = &observer {
-                            obs.record(ObsEvent::Competition {
-                                run_id: config.run_id.clone(),
-                                task_id: None,
-                                phase: "worker_join_error".into(),
-                                detail: json!({"error": err.to_string()}),
-                            });
+                    let question = pending.remove(0);
+                    let prior = (wave > 1)
+                        .then(|| records.get(&question.id).cloned())
+                        .flatten();
+                    let cfg = config.clone();
+                    let plat = platform.clone();
+                    let asm = assembler.clone();
+                    let rt = runtime.clone();
+                    let lease_coord = leases.clone();
+                    let db = store.clone();
+                    let obs = observer.clone();
+                    let effective_hard_deadline =
+                        wall_deadline.map(|d| d.checked_sub(settle_reserve).unwrap_or(d));
+                    set.spawn(async move {
+                        run_one(
+                            cfg,
+                            plat,
+                            asm,
+                            rt,
+                            lease_coord,
+                            db,
+                            obs,
+                            question,
+                            wave,
+                            prior,
+                            effective_hard_deadline,
+                        )
+                        .await
+                    });
+                }
+                if let Some(joined) = set.join_next().await {
+                    match joined {
+                        Ok(rec) => {
+                            records.insert(rec.question_id.clone(), rec);
+                        }
+                        Err(err) => {
+                            if let Some(obs) = &observer {
+                                obs.record(ObsEvent::Competition {
+                                    run_id: config.run_id.clone(),
+                                    task_id: None,
+                                    phase: "worker_join_error".into(),
+                                    detail: json!({"error": err.to_string()}),
+                                });
+                            }
                         }
                     }
                 }
@@ -344,11 +407,16 @@ async fn run_one<P, A>(
     store: Arc<Mutex<Store>>,
     observer: Option<Arc<dyn Observer>>,
     question: Question,
+    wave: usize,
+    prior: Option<TaskRecord>,
+    hard_deadline: Option<Instant>,
 ) -> TaskRecord
 where
     P: Platform + 'static,
     A: TaskAssembler + 'static,
 {
+    let prior_calls = prior.as_ref().map_or(0, |r| r.model_calls);
+    let prior_submissions = prior.as_ref().map_or(0, |r| r.submissions);
     let safe_dir = sanitize_id(&question.id);
     let task_ws = config
         .workspace_root
@@ -393,12 +461,13 @@ where
         config.hint_budget > 0,
         config.max_submissions_per_task,
         observer.clone(),
-    );
+    )
+    .with_prior_submissions(prior_submissions);
     let sub_state = comp_tools.state_handle();
 
     let ctx = TaskContext {
         question: &question,
-        workspace: task_ws,
+        workspace: task_ws.clone(),
         attachments: downloaded,
         submission_state: sub_state.clone(),
     };
@@ -407,11 +476,14 @@ where
         mut model,
         tools: local_tools,
         system: system_prompt,
-        goal,
+        mut goal,
     } = match assembler.assemble(&ctx) {
         Ok(parts) => parts,
         Err(reason) => return fail_record(&store, &config.run_id, &question, reason),
     };
+    if let Some(prev) = prior.as_ref().filter(|_| wave > 1) {
+        goal.push_str(&build_wave_handoff(wave, prev, &task_ws));
+    }
 
     let mut tools = match Composite::new(local_tools, comp_tools) {
         Ok(c) => c,
@@ -425,15 +497,19 @@ where
         }
     };
 
+    let (wave_rounds, wave_timeout) =
+        wave_budgets(config.max_rounds_per_task, config.task_timeout, wave);
+    let now = Instant::now();
+    let task_deadline = match hard_deadline {
+        Some(limit) => (now + wave_timeout).min(limit),
+        None => now + wave_timeout,
+    };
+
     let task = Task {
         id: question.id.clone(),
         goal,
     };
-    let mut agent = Agent::new(
-        &task,
-        config.max_rounds_per_task,
-        Instant::now() + config.task_timeout,
-    );
+    let mut agent = Agent::new(&task, wave_rounds, task_deadline);
     agent.context_window(config.context_bytes, |_| None);
     agent.set_output_limit(config.output_bytes);
     agent.set_truncation_retries(3);
@@ -450,8 +526,8 @@ where
         kind: question.kind.clone(),
         points: question.points,
         status: "running".into(),
-        model_calls: 0,
-        submissions: 0,
+        model_calls: prior_calls,
+        submissions: prior_submissions,
         accepted_answer: None,
         stop_reason: None,
     };
@@ -488,7 +564,7 @@ where
         kind: question.kind.clone(),
         points: question.points,
         status: status.clone(),
-        model_calls: agent.model_calls(),
+        model_calls: prior_calls.saturating_add(agent.model_calls()),
         submissions: snap.attempts,
         accepted_answer: snap.accepted_answer,
         stop_reason,
@@ -591,6 +667,77 @@ fn sanitize_filename(raw: &str) -> String {
     } else {
         cleaned
     }
+}
+
+fn wave_budgets(base_rounds: usize, base_timeout: Duration, wave: usize) -> (usize, Duration) {
+    match wave {
+        0 | 1 => (base_rounds, base_timeout),
+        2 => (
+            base_rounds
+                .saturating_mul(3)
+                .div_ceil(2)
+                .min(96)
+                .max(base_rounds),
+            base_timeout.saturating_mul(4) / 3,
+        ),
+        _ => (
+            base_rounds.saturating_mul(2).min(120).max(base_rounds),
+            base_timeout.saturating_mul(3) / 2,
+        ),
+    }
+}
+
+fn wave_retry_rank(prior: Option<&TaskRecord>) -> u8 {
+    let Some(reason) = prior.and_then(|r| r.stop_reason.as_deref()) else {
+        return 3;
+    };
+    if reason.contains("RoundLimit") || reason.contains("Deadline") {
+        0
+    } else if reason.contains("Protocol") || reason.contains("NoProgress") {
+        1
+    } else {
+        2
+    }
+}
+
+fn list_workspace_artifacts(workspace: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    let Ok(entries) = std::fs::read_dir(workspace) else {
+        return names;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "attachments" || name == ".spore_outputs" || name.starts_with('.') {
+            continue;
+        }
+        names.push(name);
+    }
+    names.sort();
+    names.truncate(20);
+    names
+}
+
+fn build_wave_handoff(wave: usize, prior: &TaskRecord, workspace: &Path) -> String {
+    let reason = prior.stop_reason.as_deref().unwrap_or("Unknown");
+    let artifacts = list_workspace_artifacts(workspace);
+    let artifact_note = if artifacts.is_empty() {
+        "暂无额外产物（仅有初始附件）".to_owned()
+    } else {
+        artifacts.join(", ")
+    };
+    let mut note = format!(
+        "\n\n[第 {wave} 轮接力续攻]\n\
+         - 上一轮未完成（停止原因: {reason}，已调用模型 {} 次，已提交 {} 次）。\n\
+         - 工作区已有自建文件: {artifact_note}。\n\
+         - 请先快速检查工作区已有脚本或笔记以复用进展；不要重复上一轮陷入停滞的旧路径，请换用更直接的分步脚本验证并尽早得出可验证结果。",
+        prior.model_calls, prior.submissions
+    );
+    if reason.contains("Protocol") {
+        note.push_str(
+            "\n- 上一轮曾因单轮输出过长被截断：本轮严禁在脑内做长篇纯文本推导，每轮请用极短思考立刻调用工具运行小脚本获取实际反馈。",
+        );
+    }
+    note
 }
 
 fn now_epoch_ms() -> i64 {
