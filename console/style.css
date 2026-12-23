@@ -6,6 +6,11 @@
   --mono:'Space Mono','Cascadia Mono',Consolas,monospace;
   font:14px/1.6 Inter,system-ui,'Microsoft YaHei',sans-serif; color:var(--fg); background:var(--paper);
 }
+:root[data-mode=dark] {
+  color-scheme:dark; --paper:#191a1e; --rail:#141518; --soft:#282a31; --line:#31333b; --edge:#41434e;
+  --dim:#a6acbc; --fg:#eceef7; --accent:#aeb5ff; --accent-bg:#303557; --positive:#74d7b4;
+  --negative:#ff8997; --warning:#ffc37b; --lift:0 6px 28px #0002; --button:#5863e5;
+}
 * { box-sizing:border-box; scrollbar-width:thin; scrollbar-color:var(--edge) transparent }
 body,h1,h2,h3,p,pre,ol,ul { margin:0 }
 [hidden],.symbols { display:none!important }
@@ -69,6 +74,7 @@ button.primary:enabled:hover,#preview:enabled:hover { background:#374cc7; color:
 .composeWrap { width:min(744px,calc(100% - 48px)); flex:none }
 .start .composeWrap { margin-bottom:auto }
 .composer { border:1px solid var(--edge); background:var(--paper); border-radius:23px; padding:16px; box-shadow:var(--lift); transition:box-shadow .16s ease-out,border-color .16s ease-out }
+[data-mode=dark] .composer { background:#222329 }
 .start .composer { box-shadow:0 0 0 4px #5265f206,0 10px 38px #3745740c,var(--lift) }
 .composer:focus-within { border-color:color-mix(in srgb,var(--accent) 56%,var(--edge)); box-shadow:0 0 0 4px #626bff0e,var(--lift) }
 .composer textarea { field-sizing:content; resize:none; margin:0 0 11px; min-height:58px; max-height:23vh; background:transparent; padding:2px 6px; border:none; outline:none; display:block; width:100%; line-height:1.65; font-size:16px; overflow:auto }
@@ -160,9 +166,9 @@ dialog[open],#menu:popover-open { animation:enter .18s ease-out }
 #settings section>.line { margin:20px 0 8px }
 #settings h3 { margin:12px 0 }
 #settings section>.line button { font-size:13px; color:var(--accent) }
-.tabs { display:flex; gap:4px; padding:4px; margin:18px 0; background:var(--rail); border:1px solid var(--line); border-radius:12px; flex-wrap:wrap }
-.tabs button { flex:1; font-size:13px; padding:0 6px; white-space:nowrap; color:var(--dim) }
-.tabs [aria-pressed=true] { color:var(--accent); background:var(--paper); box-shadow:var(--lift); font-weight:600 }
+.tabs,#themes { display:flex; gap:4px; padding:4px; margin:18px 0; background:var(--rail); border:1px solid var(--line); border-radius:12px; flex-wrap:wrap }
+.tabs button,#themes button { flex:1; font-size:13px; padding:0 6px; white-space:nowrap; color:var(--dim) }
+.tabs [aria-pressed=true],#themes [aria-pressed=true] { color:var(--accent); background:var(--paper); box-shadow:var(--lift); font-weight:600 }
 .item { display:flex; align-items:center; gap:4px; padding:12px 0; border-top:1px solid var(--line) }
 .item>div { flex:1; min-width:0 }
 .item p { margin:3px 0; font-size:12px }

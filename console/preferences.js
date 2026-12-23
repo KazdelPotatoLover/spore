@@ -1,5 +1,17 @@
 'use strict';
 
+// 仅界面偏好与搜索关键词留在浏览器。密钥始终由启动端处理。
+const themeQuery=matchMedia('(prefers-color-scheme: dark)');
+function applyTheme(mode){
+  document.documentElement.dataset.mode=mode==='auto'?(themeQuery.matches?'dark':'light'):mode;
+  for(const button of document.querySelectorAll('[data-theme]'))button.setAttribute('aria-pressed',String(button.dataset.theme===mode));
+}
+for(const button of document.querySelectorAll('[data-theme]'))button.onclick=()=>{
+  remember('theme',button.dataset.theme);applyTheme(button.dataset.theme);
+};
+themeQuery.onchange=()=>applyTheme(recall('theme','auto'));
+applyTheme(recall('theme','auto'));
+
 const prefs=byId('settings'),editor=byId('editor'),form=byId('editForm');
 for(const b of prefs.querySelectorAll('[data-tab]'))b.onclick=()=>settings(b.dataset.tab);
 byId('openSettings').onclick=byId('railSettings').onclick=()=>settings();

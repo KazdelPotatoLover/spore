@@ -98,10 +98,11 @@
   </div>
   <dialog id="settings" aria-labelledby="settingsTitle">
     <div class="line"><h2 id="settingsTitle">设置</h2><button class="square" data-close="settings" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-    <div class="tabs"><button data-tab="models">模型管理</button><button data-tab="folders">项目管理</button><button data-tab="privacy">数据与隐私</button></div>
+    <div class="tabs"><button data-tab="models">模型管理</button><button data-tab="appearance">外观</button><button data-tab="folders">项目管理</button><button data-tab="privacy">数据与隐私</button></div>
     <section id="models"><div class="line"><h3>模型服务</h3><button id="addModel"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加模型</button></div><div id="profiles"></div>
       <details id="setup"><summary>如何安全接入模型？</summary><p>先在此保存模型和完整 API 地址。只有启动时授权的地址才能使用终端凭证。新地址需在 WSL 终端运行以下命令，把占位符换成已核对的完整地址，再按提示输入密钥。</p><code>bash examples/workbench.sh --endpoint '完整 HTTPS 地址'</code><p>不要在地址、名称或项目文件中填写密钥。保存和切换模型不会调用模型。</p></details>
     </section>
+    <section id="appearance" hidden><h3>界面主题</h3><div id="themes"><button data-theme="auto">跟随系统</button><button data-theme="light">白天模式</button><button data-theme="dark">黑天模式</button></div></section>
     <section id="folders" hidden><div class="line"><h3>本机目录</h3><button id="addFolder"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加项目</button></div><div id="folderList"></div></section>
     <section id="privacy" hidden><h3>本机数据</h3><p>项目、模型配置和公开问答保存在本机 SQLite 中，最多 32 个会话，每个 32 轮。仅保留附件名，回答可能引用附件内容。移除项目后，旧会话只供回看。</p><button id="clearChats" class="danger">删除全部对话</button></section>
     <p id="manageError" class="alert" role="alert"></p>
