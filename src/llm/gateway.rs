@@ -72,6 +72,9 @@ impl<M: Model + Send> Model for Route<'_, M> {
     fn request_timeout(&self) -> std::time::Duration {
         self.client.request_timeout()
     }
+    fn output_truncated(&self) -> bool {
+        self.client.output_truncated()
+    }
     async fn respond(&mut self, request: Request<'_>) -> Result<Turn, ModelError> {
         let _slot = self.group.acquire().await?;
         self.client.respond(request).await

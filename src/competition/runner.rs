@@ -436,6 +436,7 @@ where
     );
     agent.context_window(config.context_bytes, |_| None);
     agent.set_output_limit(config.output_bytes);
+    agent.set_truncation_retries(3);
     if let Some(sys) = system_prompt {
         agent.set_system(sys);
     }

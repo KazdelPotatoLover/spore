@@ -104,6 +104,7 @@ impl Agent<'_> {
     ) {
         let mut scheduler = Scheduler::start(budget).await;
         let mut retry_limit = None;
+        let mut truncation_retries = 0u8;
         while self.state == State::Ready {
             if self.model_calls >= self.max_rounds {
                 self.state = State::Stopped(StopReason::RoundLimit);
@@ -175,11 +176,26 @@ impl Agent<'_> {
                     State::Ready
                 }
                 Err(crate::llm::ModelError::ContextLimit) => State::Stopped(StopReason::InputLimit),
+                Err(crate::llm::ModelError::Protocol)
+                    if model.output_truncated()
+                        && truncation_retries < self.max_truncation_retries
+                        && self.model_calls < self.max_rounds =>
+                {
+                    truncation_retries += 1;
+                    self.record(Round {
+                        feedback: Some(
+                            "上一次输出因达到长度上限被截断，未执行任何工具。请大幅精简分析并分小步调用工具继续。",
+                        ),
+                        ..Round::default()
+                    });
+                    State::Ready
+                }
                 Err(error) => State::Stopped(StopReason::Model(error)),
                 Ok(Turn::Final { ref text }) if text.len() > output_limit => {
                     State::Stopped(StopReason::OutputLimit)
                 }
                 Ok(Turn::Final { text }) => {
+                    truncation_retries = 0;
                     let accepted = validate(&text);
                     if let Some(obs) = &self.observer {
                         obs.record(Event::Candidate {
@@ -202,6 +218,7 @@ impl Agent<'_> {
                     }
                 }
                 Ok(Turn::ToolCalls { calls, text }) => {
+                    truncation_retries = 0;
                     let remaining =
                         output_limit.saturating_sub(text.as_ref().map_or(0, String::len));
                     if calls.is_empty()

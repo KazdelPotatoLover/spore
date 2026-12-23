@@ -51,6 +51,7 @@ pub struct Agent<'a> {
     latest: Round,
     input_limit: usize,
     output_limit: usize,
+    max_truncation_retries: u8,
     summarize: fn(&serde_json::Value) -> Option<String>,
     observer: Option<Arc<dyn Observer>>,
     repeats: u8,
@@ -70,6 +71,7 @@ impl<'a> Agent<'a> {
             latest: Round::default(),
             input_limit: context::INPUT_BYTES,
             output_limit: context::OUTPUT_BYTES,
+            max_truncation_retries: 0,
             summarize: |_| None,
             observer: None,
             repeats: 0,
@@ -88,6 +90,11 @@ impl<'a> Agent<'a> {
     /// 设置单次模型输出（候选文本或工具调用批次）及单个工具结果的内部 JSON 字节上限。
     pub fn set_output_limit(&mut self, bytes: usize) {
         self.output_limit = bytes.clamp(1024, context::MAX_OUTPUT_BYTES);
+    }
+
+    /// 设置输出长度截断（`finish_reason=length` / `max_output_tokens`）时的可恢复引导次数，默认 0。
+    pub fn set_truncation_retries(&mut self, retries: u8) {
+        self.max_truncation_retries = retries;
     }
 
     /// 挂载轻量运行事件观测器，未设置时零额外开销。

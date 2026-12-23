@@ -64,6 +64,10 @@ pub trait Model {
     fn request_timeout(&self) -> std::time::Duration {
         std::time::Duration::from_secs(30)
     }
+    /// 上一次协议失败是否明确由输出长度截断（如 `finish_reason=length` / `max_output_tokens`）导致。
+    fn output_truncated(&self) -> bool {
+        false
+    }
     fn respond(
         &mut self,
         request: Request<'_>,

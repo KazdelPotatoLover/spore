@@ -337,6 +337,9 @@ impl Model for OpenAi {
     fn request_timeout(&self) -> Duration {
         self.timeout
     }
+    fn output_truncated(&self) -> bool {
+        self.response_issue == Some(ResponseIssue::MaxOutputTokens)
+    }
 
     async fn respond(&mut self, request: Request<'_>) -> Result<Turn, ModelError> {
         self.usage = None;
@@ -393,6 +396,9 @@ impl Model for OpenAi {
                 usage,
             } = serde_json::from_slice(&bytes).map_err(|_| ModelError::Protocol)?;
             self.usage = usage;
+            if choice.finish_reason == "length" {
+                self.response_issue = Some(ResponseIssue::MaxOutputTokens);
+            }
             choice.turn()
         };
         if let Some(tokens) = self.billed_tokens() {

@@ -135,4 +135,42 @@ async fn system_prompt_and_observer_work_for_chat_and_responses() {
             .with_timeout(Duration::from_secs(0))
             .is_err()
     );
+
+    // 4. 验证开启 truncation_retries 后，Chat Completions 的 finish_reason=length 可引导恢复而非直接终止
+    let recover_srv = async {
+        let (sock1, _body1) = read_http_json(&listener).await;
+        write_http_json(
+            sock1,
+            &json!({
+                "choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": "未完成的很长推理..."}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 4096}
+            }),
+        )
+        .await;
+        let (sock2, body2) = read_http_json(&listener).await;
+        let msgs = body2["messages"].as_array().unwrap();
+        assert!(
+            msgs.last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .contains("截断")
+        );
+        write_http_json(
+            sock2,
+            &json!({
+                "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "done"}}],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 4}
+            }),
+        )
+        .await;
+    };
+    let mut trunc_model = OpenAi::new(&format!("http://{addr}/v1/chat/completions"), "m").unwrap();
+    let mut agent3 = Agent::new(&task, 4, Instant::now() + Duration::from_secs(5));
+    agent3.set_truncation_retries(2);
+    tokio::join!(
+        agent3.run(&mut trunc_model, &mut tools, Instant::now, |s| s == "done"),
+        recover_srv
+    );
+    assert_eq!(agent3.state(), &State::Completed("done".into()));
+    assert_eq!(agent3.model_calls(), 2);
 }
