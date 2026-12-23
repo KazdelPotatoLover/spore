@@ -20,6 +20,7 @@ pub struct Family<T, F> {
     specs: Vec<ToolSpec>,
     caller: String,
     round: usize,
+    child_limits: (usize, u64),
 }
 
 static CONTROL: LazyLock<[ToolSpec; 4]> = LazyLock::new(|| {
@@ -76,7 +77,17 @@ where
             specs,
             caller: String::new(),
             round: 0,
+            child_limits: (24, 1024),
         })
+    }
+
+    /// 宿主可进一步限制每个子任务的请求次数（含重试）和单次输出。
+    pub fn with_child_limits(mut self, calls: usize, output: u64) -> Result<Self, ToolError> {
+        if calls == 0 || output == 0 {
+            return Err(ToolError::Budget);
+        }
+        self.child_limits = (calls.min(24), output.min(1024));
+        Ok(self)
     }
 
     async fn control(&self, call: &ToolCall) -> Result<Value, ToolError> {
@@ -93,7 +104,15 @@ where
                     tokens: job.tokens,
                 };
                 let (model, tools) = (self.factory)(&job);
-                tokio::spawn(run_child(self.rt.clone(), pending, job, model, tools));
+                let run = run_child(
+                    self.rt.clone(),
+                    pending,
+                    job,
+                    model,
+                    tools,
+                    self.child_limits,
+                );
+                tokio::spawn(run);
             }
             return Ok(json!({"child_id":id}));
         }
@@ -123,6 +142,9 @@ where
     }
     pub fn available(&self) -> u64 {
         self.book.lock().unwrap().available()
+    }
+    pub fn base(&self) -> &T {
+        &self.base
     }
 }
 
@@ -258,6 +280,7 @@ async fn run_child(
     mut job: Job,
     model: impl Model + Send,
     tools: impl Tools,
+    (calls, output_limit): (usize, u64),
 ) {
     let specs = tools
         .definitions()
@@ -265,9 +288,10 @@ async fn run_child(
         .filter(|s| job.permissions.iter().any(|p| p == s.name))
         .cloned()
         .collect();
-    let mut child = Agent::new(&job.task, 24, job.deadline);
+    let mut child = Agent::new(&job.task, calls, job.deadline);
     let mut model = Meter {
         inner: model,
+        output_limit,
         remaining: job.tokens,
         spent: 0,
         unknown: 0,
@@ -300,6 +324,7 @@ async fn run_child(
 
 struct Meter<M> {
     inner: M,
+    output_limit: u64,
     remaining: u64,
     spent: u64,
     unknown: u64,
@@ -320,7 +345,7 @@ impl<M: Model + Send> Model for Meter<M> {
         if estimate >= self.remaining {
             return Err(ModelError::TooLarge);
         }
-        let output = (self.remaining - estimate).min(1024);
+        let output = (self.remaining - estimate).min(self.output_limit);
         let reservation = estimate + output;
         self.remaining -= reservation;
         self.unknown += reservation;
