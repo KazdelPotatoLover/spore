@@ -1,5 +1,7 @@
 use serde_json::json;
 use spore::tool::{ToolCall, ToolError, Tools, registry::Registry};
+#[path = "tools/find.rs"]
+mod search;
 use std::{
     fs,
     sync::atomic::{AtomicBool, Ordering},
@@ -11,6 +13,46 @@ fn read(path: &str) -> ToolCall {
         name: "read_text".into(),
         arguments: json!({"path":path}),
     }
+}
+
+#[tokio::test]
+async fn scoped_registries_share_schemas_not_workspaces_or_grants() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    fs::write(a.path().join("data"), "甲").unwrap();
+    fs::write(b.path().join("data"), "乙").unwrap();
+    let allowed = |name: &str| name == "read_text";
+    let first = Registry::new(a.path(), &allowed).unwrap();
+    let second = Registry::new(b.path(), &allowed).unwrap();
+    let denied = Registry::new(a.path(), &|_| false).unwrap();
+    let both = Registry::new(b.path(), &|_| true).unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        &first.definitions()[0],
+        &second.definitions()[0]
+    ));
+    let active: Vec<_> = (0..50)
+        .map(|_| Registry::new(a.path(), &|_| true).unwrap())
+        .collect();
+    for more in &active {
+        assert_eq!(more.definitions().len(), 2);
+        for (a, b) in more.definitions().iter().zip(both.definitions()) {
+            assert!(std::sync::Arc::ptr_eq(a, b));
+        }
+    }
+    assert!(denied.definitions().is_empty());
+    assert_eq!(
+        denied.invoke(&read("data")).await.outcome,
+        Err(ToolError::UnknownTool)
+    );
+    assert_eq!(
+        first.invoke(&read("data")).await.outcome.unwrap()["text"],
+        "甲"
+    );
+    assert_eq!((first.reads(), second.reads()), (1, 0));
+    assert_eq!(
+        second.invoke(&read("data")).await.outcome.unwrap()["text"],
+        "乙"
+    );
 }
 
 #[tokio::test]
@@ -36,6 +78,51 @@ async fn native_read_is_bounded_scoped_and_rechecks_permission() {
         Err(ToolError::Denied)
     );
 }
+#[tokio::test]
+async fn read_pages_resume_at_utf8_boundaries_and_validate_ranges() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = format!("{}中文end", "a".repeat(1023));
+    fs::write(tmp.path().join("data"), &source).unwrap();
+    let registry = Registry::new(tmp.path(), &|n| n == "read_text").unwrap();
+    let page = |args| ToolCall {
+        arguments: args,
+        ..read("data")
+    };
+    let first = registry.invoke(&read("data")).await.outcome.unwrap();
+    assert_eq!(first["next_offset"], 1023);
+    let second = registry
+        .invoke(&page(
+            json!({"path":"data","offset":first["next_offset"],"limit":4}),
+        ))
+        .await
+        .outcome
+        .unwrap();
+    assert_eq!(
+        second,
+        json!({"text":"中","next_offset":1026,"truncated":true})
+    );
+    let last = registry
+        .invoke(&page(json!({"path":"data","offset":1026,"limit":6})))
+        .await
+        .outcome
+        .unwrap();
+    assert_eq!(last, json!({"text":"文end","truncated":false}));
+    for args in [
+        json!({"path":"data","limit":0}),
+        json!({"path":"data","limit":1025}),
+        json!({"path":"data","offset":-1}),
+        json!({"path":"data","offset":1024}),
+        json!({"path":"data","offset":1023,"limit":1}),
+        json!({"path":"data","extra":0}),
+    ] {
+        assert_eq!(
+            registry.invoke(&page(args)).await.outcome,
+            Err(ToolError::InvalidArguments)
+        );
+    }
+    assert_eq!(registry.reads(), 3);
+}
+
 #[cfg(unix)]
 mod trusted_scripts {
     use super::*;

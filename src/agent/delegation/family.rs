@@ -3,11 +3,11 @@ use crate::{
     agent::{Agent, State, StopReason},
     kernel::runtime::Runtime,
     llm::Model,
-    tool::{ToolCall, ToolError, ToolResult, ToolSpec, Tools},
+    tool::{ToolCall, ToolDefinition, ToolError, ToolResult, ToolSpec, Tools},
 };
 use serde_json::{Value, json};
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 use tokio::sync::OwnedSemaphorePermit;
@@ -22,6 +22,40 @@ pub struct Family<T, F> {
     round: usize,
 }
 
+static CONTROL: LazyLock<[ToolSpec; 4]> = LazyLock::new(|| {
+    [
+        ("agent_spawn", "创建直接子任务"),
+        ("agent_status", "查询直接子任务"),
+        ("agent_wait", "等待直接子任务"),
+        ("agent_cancel", "取消直接子任务"),
+    ]
+    .map(|(name, description)| {
+        let parameters = if name == "agent_spawn" {
+            let strings = json!({"type":"array","items":{"type":"string"}});
+            json!({"type":"object","required":["goal","limits"],"properties":{
+                "goal":{"type":"string"},"requested_permissions":strings,
+                "input_refs":strings,"skills":strings,
+                "limits":{"type":"object","required":["tokens","timeout_ms"],
+                    "properties":{"tokens":{"type":"integer"},"timeout_ms":{"type":"integer"}}}
+            }})
+        } else {
+            let mut schema = json!({
+                "type":"object", "required":["child_id"],
+                "properties":{"child_id":{"type":"string"}}
+            });
+            if name == "agent_wait" {
+                schema["properties"]["timeout_ms"] = json!({"type":"integer"});
+            }
+            schema
+        };
+        ToolSpec::new(ToolDefinition {
+            name,
+            description,
+            parameters,
+        })
+    })
+});
+
 impl<T: Tools, F, M, U> Family<T, F>
 where
     F: Fn(&Job) -> (M, U) + Sync,
@@ -33,31 +67,7 @@ where
         if specs.iter().any(|s| s.name.starts_with("agent_")) {
             return Err(ToolError::Denied);
         }
-        for (name, description) in [
-            ("agent_spawn", "创建直接子任务"),
-            ("agent_status", "查询直接子任务"),
-            ("agent_wait", "等待直接子任务"),
-            ("agent_cancel", "取消直接子任务"),
-        ] {
-            let parameters = if name == "agent_spawn" {
-                let strings = json!({"type":"array","items":{"type":"string"}});
-                json!({"type":"object","required":["goal","limits"],"properties":{
-                    "goal":{"type":"string"},"requested_permissions":strings,"input_refs":strings,"skills":strings,
-                    "limits":{"type":"object","required":["tokens","timeout_ms"],"properties":{"tokens":{"type":"integer"},"timeout_ms":{"type":"integer"}}}
-                }})
-            } else {
-                let mut schema = json!({"type":"object","required":["child_id"],"properties":{"child_id":{"type":"string"}}});
-                if name == "agent_wait" {
-                    schema["properties"]["timeout_ms"] = json!({"type":"integer"});
-                }
-                schema
-            };
-            specs.push(ToolSpec {
-                name,
-                description,
-                parameters,
-            });
-        }
+        specs.extend_from_slice(&*CONTROL);
         Ok(Self {
             rt,
             book: Arc::new(Mutex::new(book)),
@@ -179,7 +189,7 @@ impl<T: Tools> Tools for Restricted<T> {
         &self.1
     }
     async fn invoke(&self, c: &ToolCall) -> ToolResult {
-        if self.1.iter().any(|spec| spec.name == c.name) {
+        if c.permitted(|name| self.1.iter().any(|spec| spec.name == name)) {
             self.0.invoke(c).await
         } else {
             ToolResult {
@@ -189,7 +199,7 @@ impl<T: Tools> Tools for Restricted<T> {
         }
     }
     async fn invoke_permitted(&self, c: &ToolCall, slot: OwnedSemaphorePermit) -> ToolResult {
-        if self.1.iter().any(|spec| spec.name == c.name) {
+        if c.permitted(|name| self.1.iter().any(|spec| spec.name == name)) {
             self.0.invoke_permitted(c, slot).await
         } else {
             ToolResult {
@@ -198,6 +208,34 @@ impl<T: Tools> Tools for Restricted<T> {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn child_with_only_find_cannot_search_file_contents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = crate::tool::registry::Registry::new(tmp.path(), &|_| true).unwrap();
+    let specs = tools
+        .definitions()
+        .iter()
+        .filter(|s| s.name == "find")
+        .cloned()
+        .collect();
+    let child = Restricted(tools, specs);
+    let mut call = ToolCall {
+        id: "q".into(),
+        name: "find".into(),
+        arguments: json!({"content":"金额"}),
+    };
+    assert_eq!(child.invoke(&call).await.outcome, Err(ToolError::Denied));
+    let slots = Arc::new(tokio::sync::Semaphore::new(1));
+    let permit = slots.clone().acquire_owned().await.unwrap();
+    assert_eq!(
+        child.invoke_permitted(&call, permit).await.outcome,
+        Err(ToolError::Denied)
+    );
+    assert_eq!(slots.available_permits(), 1);
+    call.arguments = json!({"pattern":"账单"});
+    assert!(child.invoke(&call).await.outcome.is_ok());
 }
 
 // 装配或异步任务异常退出也要唤醒等待者，未核对费用不退款。

@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,8 +18,21 @@ pub struct ToolCall {
     pub arguments: Value,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-pub struct ToolSpec {
+impl ToolCall {
+    /// 搜索正文同样可能泄露文件内容。委派和最终派发都必须核对读取权限。
+    pub(crate) fn permitted(&self, allows: impl Fn(&str) -> bool) -> bool {
+        allows(&self.name)
+            && (self.name != "find"
+                || self.arguments.get("content").is_none()
+                || allows("read_text"))
+    }
+}
+
+/// 装配、过滤和委派时只复制句柄，协议层仍序列化原始定义。
+pub type ToolSpec = Arc<ToolDefinition>;
+
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct ToolDefinition {
     pub name: &'static str,
     pub description: &'static str,
     pub parameters: Value,
@@ -70,28 +84,23 @@ pub trait Tools: Sync {
 }
 
 /// 离线测试专用，不注册脚本或其他后备执行方式。
+#[derive(Default)]
 pub struct FixtureTools {
-    specs: [ToolSpec; 1],
     executions: AtomicUsize,
 }
 
-impl Default for FixtureTools {
-    fn default() -> Self {
-        Self {
-            specs: [ToolSpec {
-                name: "fixture_sum",
-                description: "将两个有符号 64 位整数相加",
-                parameters: json!({
-                    "type": "object",
-                    "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
-                    "required": ["a", "b"],
-                    "additionalProperties": false
-                }),
-            }],
-            executions: AtomicUsize::new(0),
-        }
-    }
-}
+static FIXTURE: LazyLock<[ToolSpec; 1]> = LazyLock::new(|| {
+    [Arc::new(ToolDefinition {
+        name: "fixture_sum",
+        description: "将两个有符号 64 位整数相加",
+        parameters: json!({
+            "type": "object",
+            "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+            "required": ["a", "b"],
+            "additionalProperties": false
+        }),
+    })]
+});
 
 impl FixtureTools {
     /// 不计入执行前被拒绝的请求。
@@ -117,15 +126,15 @@ impl FixtureTools {
 
 impl Tools for FixtureTools {
     fn definitions(&self) -> &[ToolSpec] {
-        &self.specs
+        &*FIXTURE
     }
 
     fn independent(&self, call: &ToolCall) -> bool {
-        call.name == self.specs[0].name
+        call.name == FIXTURE[0].name
     }
 
     async fn invoke(&self, call: &ToolCall) -> ToolResult {
-        let outcome = if call.name == self.specs[0].name {
+        let outcome = if call.name == FIXTURE[0].name {
             self.sum(&call.arguments)
         } else {
             Err(ToolError::UnknownTool)
