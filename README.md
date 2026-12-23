@@ -1,6 +1,21 @@
-# spore
+# Spore（孢子）
+
+Spore 是一个面向资源受限环境的 Rust 多 Agent 并发运行时。首版只做**目标驱动**：用户给出目标和约束，Spore 按任务装配 Agent、调度执行并验收结果。Agent 根据需要制定或调整计划。
 
 **接手开发**：先读[50 路连续会话计划与验收标准](docs/decisions/0009-session-baseline.md)，再看[当前断点](docs/PROGRESS.md)。50 路指模型请求同时在途，已用[本地 HTTP 夹具验证](docs/RESOURCES.md)。在线入口只运行一道独立任务，不接入比赛平台。
+
+## 从哪里开始
+
+首次使用先在仓库根目录执行 `cargo run --locked -- run --fixture tests/fixtures/sum_once.json`，应输出 `42`。依赖就绪后，运行 `bash examples/check-ledger.sh` 验证真实文件查找与分页读取，预期净额 `879`。两项均不请求模型。
+
+| 路径 | 已接通的组件 | 验证范围 |
+| --- | --- | --- |
+| [离线单题](src/main.rs) | 脚本化模型、测试工具 → Agent → 本地验收 | 工具调用与回填，不衡量模型能力 |
+| [在线单题](src/live.rs) | 指定模型、任务工具清单 → Agent → 可选答案比对 | 单题，不走比赛选题或提交 |
+| [模拟赛与恢复](src/competition/simulation.rs) | 假平台、假模型、单槽运行时、SQLite | 按题暂停与恢复，不恢复在线会话 |
+| [并发回归](tests/openai/sessions.rs) | 共享运行时、本地 HTTP 模型夹具 | 50 路同时在途、跨轮证据、许可回收 |
+
+**跨比赛复用边界**：[Agent 循环](src/agent/executor.rs)只依赖模型、工具和验收函数等输入；[竞赛层](src/competition)负责题目、策略、计分和回执。当前模拟赛直接使用 `FakeCompetition`，不能只换一个地址就参加另一场比赛。技能、委派和环境租约已有库级测试，未默认接入在线单题。当前不提供 MCP 客户端或真实赛题提交入口。
 
 ## 在线单题：deepseek-flash
 
@@ -69,7 +84,7 @@ cp target/x86_64-unknown-linux-gnu/release/spore examples/simulation.toml "$d/"
 
 ### Alpine 容器
 
-先执行上面的静态构建。镜像直接打包同一程序，每次源码变动都要重新编译再构建镜像。比赛宿主只需运行镜像和 Compose 文件，不需要 Cargo 或源码。
+先执行上面的静态构建。镜像直接打包同一程序，每次源码变动都要重新编译再构建镜像。演示宿主只需镜像和 Compose 文件，不需要 Cargo 或源码。默认命令运行离线模拟赛，并非正式参赛镜像入口。
 
 ```sh
 docker build -t spore:local .
@@ -79,3 +94,29 @@ docker compose run --rm spore resume --config /etc/spore.toml
 ```
 
 Compose 默认禁网、非特权、只读根目录。数据库保存在项目命名卷 `/data`，删除容器不会删除该卷。换一场演示可给两条运行命令指定同一个新项目名（`docker compose -p spore-demo2 run …`）。数据卷需要给数据库写入留出超过 2 GB 的可用空间；命名卷本身不限制磁盘容量。
+
+## 运行目标与部署方式
+
+按项目讨论确认的预算，Spore 要在 **6 GB 内存、10 GB 可用磁盘**的环境中长期稳定运行数十个 Agent。模型推理默认走外部 API。首选 Docker / OCI 镜像部署，保留单二进制部署，镜像目标不超过 100 MB。
+
+运行时采用 Rust、Tokio 和内嵌 SQLite。Agent 是带状态的数据，不是独立进程。所有 Agent 共享执行内核，按需加载不同的技能、工具和上下文。
+
+## 设计文档
+
+**开发入口：[Spore 开发与交接手册](docs/DEVELOPMENT.md)**。首次接手从第 01–03 节的离线单题样例开始；实现具体模块查第 04–13 节；排期、验收与跨模型交接见第 14–16 节。手册区分已采纳的决策、建议实现和待核实的赛事条件。
+
+| 文档 | 开发时查阅的内容 |
+| --- | --- |
+| [ADR-001 运行时与资源基线](docs/decisions/0001-runtime.md) | 调度边界、背压、持久化、磁盘预算和部署验收 |
+| [ADR-002 动态装配型 Agent](docs/decisions/0002-agent-assembly.md) | 能力组成、装配过程、权限、状态恢复和委派边界 |
+| [ADR-003 竞赛调度与题目环境](docs/decisions/0003-competition.md) | 计分规则、选题依据、环境租约、待核实条件 |
+| [ADR-004 技能包兼容与按需加载](docs/decisions/0004-agent-skills.md) | Agent Skills 标准入口、可选的 Spore 扩展、脚本执行边界 |
+| [ADR-005 统一模型接口](docs/decisions/0005-model-gateway.md) | 单模型与多模型配置、协议适配、共享调用额度 |
+| [ADR-006 工具系统](docs/decisions/0006-tools.md) | 内置工具、脚本依赖、执行限制与 MCP 接入边界 |
+| [ADR-007 Agent 执行循环](docs/decisions/0007-react-loop.md) | ReAct、并行工具调用、停止条件与中断恢复 |
+| [ADR-008 受控子 Agent 委派](docs/decisions/0008-agent-delegation.md) | 首版允许主 Agent 按需创建一层子 Agent，共享任务预算 |
+| [ADR-009 连续会话基线](docs/decisions/0009-session-baseline.md) | 50 路在途、跨轮证据、内存与正式环境验收口径 |
+
+首个应用场景是限时 Agent 竞赛。竞赛层决定优先推进哪道题，通用内核负责执行和资源上限。以首场比赛的设计假设为例，**同时最多开启三个题目容器，不等于只能推进三道题。** 不依赖环境的题目可以继续离线分析。换赛时应重新核对环境名额、计分规则和授权范围。
+
+后续新增功能时，先核对常驻内存、磁盘增长、外部依赖、并发影响和回收方式。若与基线冲突，记录取舍后再调整；不要默认放宽预算。
