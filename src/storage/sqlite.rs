@@ -58,6 +58,11 @@ pub struct Intent<'a> {
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with_reserve(path, 2_000_000_000)
+    }
+
+    /// 容器小容量临时卷或受限工作区可显式指定剩余空间安全预留（默认 2 GB）。
+    pub fn open_with_reserve(path: &Path, reserve: u64) -> Result<Self> {
         let owner = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -67,7 +72,7 @@ impl Store {
             .map_err(io_error)?;
         owner.try_lock().map_err(|e| io_error(e.into()))?;
         let path = path.canonicalize().map_err(io_error)?;
-        ensure_free(&path, 2_000_000_000)?;
+        ensure_free(&path, reserve)?;
         let mut db = Connection::open(&path)?;
         db.busy_timeout(Duration::from_millis(500))?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=256; PRAGMA journal_size_limit=4194304;")?;
@@ -91,7 +96,7 @@ impl Store {
             reserve: 0,
             _owner: owner,
         };
-        store.disk_limits(3_000_000_000, 1_000_000_000, 2_000_000_000)?;
+        store.disk_limits(3_000_000_000, 1_000_000_000, reserve)?;
         Ok(store)
     }
 

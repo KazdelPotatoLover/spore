@@ -39,6 +39,7 @@ pub struct RunnerConfig {
     pub max_submissions_per_task: usize,
     pub only_question: Option<String>,
     pub max_tasks: Option<usize>,
+    pub db_reserve_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,8 +134,11 @@ impl Runner {
         std::fs::create_dir_all(&config.workspace_root)
             .map_err(|e| format!("创建工作区目录失败: {e}"))?;
 
-        let mut store =
-            Store::open(&config.database).map_err(|e| format!("打开数据库失败: {e}"))?;
+        let mut store = match config.db_reserve_bytes {
+            Some(reserve) => Store::open_with_reserve(&config.database, reserve),
+            None => Store::open(&config.database),
+        }
+        .map_err(|e| format!("打开数据库失败: {e}"))?;
         let existed = store
             .run_exists(&config.run_id)
             .map_err(|e| format!("查询场次失败: {e}"))?;

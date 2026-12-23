@@ -103,6 +103,7 @@ async fn headless_runner_completes_persists_and_resumes_without_rerunning_solved
         max_submissions_per_task: 3,
         only_question: None,
         max_tasks: None,
+        db_reserve_bytes: None,
     };
 
     let summary = Runner::execute(
