@@ -183,9 +183,7 @@ impl Agent<'_> {
                 {
                     truncation_retries += 1;
                     self.record(Round {
-                        feedback: Some(
-                            "上一次输出因达到长度上限被截断，未执行任何工具。请大幅精简分析并分小步调用工具继续。",
-                        ),
+                        feedback: Some(truncation_feedback(truncation_retries)),
                         ..Round::default()
                     });
                     State::Ready
@@ -279,6 +277,20 @@ impl Agent<'_> {
                     }
                 }
             }
+        }
+    }
+}
+
+fn truncation_feedback(retries: u8) -> &'static str {
+    match retries {
+        1 => {
+            "上一次输出因达到长度上限被截断，未执行任何工具。请停止长篇心算或完整推导，用简短判断立刻调用一个工具（如编写小脚本验证假设或查看关键信息）。"
+        }
+        2 => {
+            "已连续两次因输出过长被截断！严禁在回复中展开大段推理，请直接输出最短的工具调用参数，把所有计算与验证交给脚本或工具分步执行。"
+        }
+        _ => {
+            "已连续多次因思考过长导致截断且无任何进展！请立刻放弃复杂心算，只调用一个最简单的工具探测或运行一段 10 行以内的小脚本获取实际反馈。"
         }
     }
 }
