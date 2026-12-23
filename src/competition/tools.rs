@@ -8,7 +8,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 static SUBMIT_SPEC: LazyLock<ToolSpec> = LazyLock::new(|| {
     ToolSpec::new(ToolDefinition {
@@ -81,12 +82,20 @@ pub struct ActiveInstance {
     pub info: InstanceInfo,
 }
 
-/// 跨并发任务共享的 SQLite 环境租约协调器，保守维护全场 3 槽硬上限。
+struct ActiveEntry {
+    instance: ActiveInstance,
+    _permit: OwnedSemaphorePermit,
+}
+
+/// 跨并发任务共享的 SQLite 环境租约协调器，保守维护全场并发环境上限，并支持平滑排队等待空槽。
 pub struct LeaseCoordinator {
     store: Arc<Mutex<Store>>,
     run_id: String,
     reconciled: Mutex<bool>,
-    active: Mutex<BTreeMap<String, ActiveInstance>>,
+    max_active_envs: usize,
+    env_wait_timeout: Duration,
+    env_slots: Arc<Semaphore>,
+    active: Mutex<BTreeMap<String, ActiveEntry>>,
     hint_budget: u32,
     hint_spent: Mutex<u32>,
     observer: Option<Arc<dyn Observer>>,
@@ -103,11 +112,27 @@ impl LeaseCoordinator {
             store,
             run_id,
             reconciled: Mutex::new(false),
+            max_active_envs: 3,
+            env_wait_timeout: Duration::from_secs(20),
+            env_slots: Arc::new(Semaphore::new(3)),
             active: Mutex::new(BTreeMap::new()),
             hint_budget,
             hint_spent: Mutex::new(0),
             observer,
         }
+    }
+
+    /// 配置同时可开启的在线环境上限（受底层租约表 1–3 硬约束）以及满槽时的最长排队等待时长。
+    pub fn with_env_limit(mut self, max_active_envs: usize, wait_timeout: Duration) -> Self {
+        let limit = max_active_envs.clamp(1, 3);
+        self.max_active_envs = limit;
+        self.env_wait_timeout = wait_timeout;
+        self.env_slots = Arc::new(Semaphore::new(limit));
+        self
+    }
+
+    pub fn max_slots(&self) -> usize {
+        self.max_active_envs
     }
 
     /// 启动/恢复前向平台核对现有实例，仅在核对成功后才允许开新环境。
@@ -153,7 +178,7 @@ impl LeaseCoordinator {
         self.active
             .lock()
             .ok()
-            .and_then(|m| m.get(question_id).cloned())
+            .and_then(|m| m.get(question_id).map(|entry| entry.instance.clone()))
     }
 
     pub async fn open<P: Platform>(
@@ -167,6 +192,27 @@ impl LeaseCoordinator {
         if !self.reconciled.lock().map(|g| *g).unwrap_or(false) {
             return Err("平台实例尚未完成核对，拒绝开启环境".into());
         }
+        // 在受限时长内平滑等待在线环境槽位释放，避免高并发下多题同时抢槽产生无意义重调。
+        let permit = match tokio::time::timeout(
+            self.env_wait_timeout,
+            self.env_slots.clone().acquire_owned(),
+        )
+        .await
+        {
+            Ok(Ok(permit)) => permit,
+            Ok(Err(_)) => return Err("环境槽位协调器已关闭".into()),
+            Err(_) => {
+                return Err(format!(
+                    "环境槽位已满（上限 {}，等待 {}s 超时），建议先离线分析附件或稍后重试",
+                    self.max_active_envs,
+                    self.env_wait_timeout.as_secs()
+                ));
+            }
+        };
+        if let Some(existing) = self.get_active(question_id) {
+            drop(permit);
+            return Ok(existing);
+        }
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis().min(i64::MAX as u128) as i64);
@@ -177,7 +223,11 @@ impl LeaseCoordinator {
                 .map_err(|e| format!("租约预留失败: {e}"))?
         };
         let Some(lease) = lease else {
-            return Err("环境槽位已满（上限 3）或场次已截止".into());
+            drop(permit);
+            return Err(format!(
+                "环境槽位已满（上限 {}）或场次已截止",
+                self.max_active_envs
+            ));
         };
         self.emit(question_id, "lease_reserved", json!({"epoch": lease.epoch}));
         match platform.open_instance(question_id).await {
@@ -188,7 +238,13 @@ impl LeaseCoordinator {
                 }
                 let active = ActiveInstance { lease, info };
                 if let Ok(mut map) = self.active.lock() {
-                    map.insert(question_id.to_owned(), active.clone());
+                    map.insert(
+                        question_id.to_owned(),
+                        ActiveEntry {
+                            instance: active.clone(),
+                            _permit: permit,
+                        },
+                    );
                 }
                 self.emit(
                     question_id,
@@ -198,12 +254,17 @@ impl LeaseCoordinator {
                 Ok(active)
             }
             Err(err) => {
-                // 开启失败或超时：超时保守标记 unknown 保持占位；明确拒绝则归还。
+                // 开启失败或超时：超时保守标记 unknown 保持占位；明确拒绝则归还槽位。
                 let ev = match err {
                     super::platform::PlatformError::Timeout
                     | super::platform::PlatformError::Unavailable => LeaseEvent::Timeout,
                     _ => LeaseEvent::Closed,
                 };
+                if matches!(ev, LeaseEvent::Timeout) {
+                    permit.forget();
+                } else {
+                    drop(permit);
+                }
                 if let Ok(mut store) = self.store.lock() {
                     let mut mgr = Manager::new(&mut store, &self.run_id);
                     let _ = mgr.event(&lease, ev);
@@ -352,6 +413,14 @@ impl<P: Platform> CompetitionTools<P> {
         }
     }
 
+    /// 继承同一题目在前序波次中已经消耗的提交次数，确保跨波次幂等键不冲突且预算守恒。
+    pub fn with_prior_submissions(self, attempts: usize) -> Self {
+        if let Ok(mut st) = self.state.lock() {
+            st.attempts = attempts;
+        }
+        self
+    }
+
     pub fn state_handle(&self) -> Arc<Mutex<SubmissionState>> {
         self.state.clone()
     }
@@ -481,7 +550,7 @@ impl<P: Platform> CompetitionTools<P> {
                 Ok(json!({
                     "current": current,
                     "occupied_slots": self.leases.occupied(),
-                    "max_slots": 3,
+                    "max_slots": self.leases.max_slots(),
                 }))
             }
             "buy_hint" if self.allow_hint => {
