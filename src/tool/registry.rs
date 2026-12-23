@@ -1,15 +1,33 @@
 use super::{ToolCall, ToolError, ToolResult, ToolSpec, Tools, native};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::OwnedSemaphorePermit;
+
+enum Allow<'a> {
+    Borrowed(&'a (dyn Fn(&str) -> bool + Sync)),
+    Owned(Arc<[String]>),
+}
+
+impl Allow<'_> {
+    fn allows(&self, name: &str) -> bool {
+        match self {
+            Self::Borrowed(f) => f(name),
+            Self::Owned(list) => list.iter().any(|item| item == name),
+        }
+    }
+}
 
 /// 每个任务只保留获准工具的共享句柄。目录、计数与权限仍然隔离。
 pub struct Registry<'a> {
     root: PathBuf,
     reads: AtomicUsize,
-    allowed: &'a (dyn Fn(&str) -> bool + Sync),
+    allowed: Allow<'a>,
     specs: Vec<ToolSpec>,
+    write_enabled: bool,
+    #[cfg(unix)]
+    exec: Option<super::exec::ExecRunner>,
     #[cfg(unix)]
     scripts: std::collections::BTreeMap<&'static str, super::script::Script>,
 }
@@ -25,8 +43,37 @@ impl<'a> Registry<'a> {
         Ok(Self {
             root,
             reads: AtomicUsize::new(0),
-            allowed,
+            allowed: Allow::Borrowed(allowed),
             specs,
+            write_enabled: false,
+            #[cfg(unix)]
+            exec: None,
+            #[cfg(unix)]
+            scripts: Default::default(),
+        })
+    }
+
+    /// 供异步任务或跨线程调度创建拥有独立白名单的 `'static` 注册表。
+    pub fn with_allowed_list(
+        root: &Path,
+        allowed: impl IntoIterator<Item = String>,
+    ) -> std::io::Result<Registry<'static>> {
+        let root = root.canonicalize()?;
+        let list: Arc<[String]> = allowed.into_iter().collect();
+        let allow = Allow::Owned(list);
+        let specs = native::CATALOG
+            .iter()
+            .filter(|s| allow.allows(s.name))
+            .cloned()
+            .collect();
+        Ok(Registry {
+            root,
+            reads: AtomicUsize::new(0),
+            allowed: allow,
+            specs,
+            write_enabled: false,
+            #[cfg(unix)]
+            exec: None,
             #[cfg(unix)]
             scripts: Default::default(),
         })
@@ -37,6 +84,32 @@ impl<'a> Registry<'a> {
         self.reads.load(Ordering::Relaxed)
     }
 
+    /// 显式开启工作区受限文本写入工具（默认关闭，不改变只读注册表语义）。
+    pub fn enable_write(&mut self) -> Result<(), ToolError> {
+        if !self.allowed.allows("write_text") {
+            return Err(ToolError::Denied);
+        }
+        if !self.write_enabled {
+            self.specs.push(native::write::SPEC.clone());
+            self.write_enabled = true;
+        }
+        Ok(())
+    }
+
+    /// 显式开启受控命令执行工具，仅应在隔离容器/沙箱环境中由宿主启用。
+    #[cfg(unix)]
+    pub fn enable_exec(&mut self, policy: super::exec::ExecPolicy) -> Result<(), ToolError> {
+        if !self.allowed.allows("exec") {
+            return Err(ToolError::Denied);
+        }
+        let runner = super::exec::ExecRunner::new(policy)?;
+        if self.exec.is_none() {
+            self.specs.push(super::exec::SPEC.clone());
+        }
+        self.exec = Some(runner);
+        Ok(())
+    }
+
     /// 仅供宿主注册审核过的只读脚本，模型只能提供一个普通字符串参数。
     #[cfg(unix)]
     pub fn register(
@@ -44,11 +117,12 @@ impl<'a> Registry<'a> {
         name: &'static str,
         script: super::script::Script,
     ) -> Result<(), ToolError> {
-        if !(self.allowed)(name) {
+        if !self.allowed.allows(name) {
             return Err(ToolError::Denied);
         }
         if name.is_empty()
             || native::CATALOG.iter().any(|s| s.name == name)
+            || matches!(name, "write_text" | "exec")
             || self.specs.iter().any(|s| s.name == name)
             || !script.interpreter.is_absolute()
             || !script.path.is_absolute()
@@ -76,12 +150,20 @@ impl<'a> Registry<'a> {
         if !self.specs.iter().any(|s| s.name == call.name) {
             return Err(ToolError::UnknownTool);
         }
-        if !call.permitted(|name| self.specs.iter().any(|s| s.name == name) && (self.allowed)(name))
-        {
+        if !call.permitted(|name| {
+            self.specs.iter().any(|s| s.name == name) && self.allowed.allows(name)
+        }) {
             return Err(ToolError::Denied);
         }
         if !call.arguments.is_object() {
             return Err(ToolError::InvalidArguments);
+        }
+        #[cfg(unix)]
+        if call.name == "exec" {
+            let runner = self.exec.as_ref().ok_or(ToolError::UnknownTool)?;
+            let args = super::exec::ExecArgs::deserialize(&call.arguments)
+                .map_err(|_| ToolError::InvalidArguments)?;
+            return runner.run(&self.root, args, permit).await;
         }
         #[cfg(unix)]
         if let Some(script) = self.scripts.get(call.name.as_str()) {
@@ -97,10 +179,14 @@ impl<'a> Registry<'a> {
         enum Operation {
             Read(native::ReadText),
             Find(native::Find),
+            Write(native::write::WriteText),
         }
         let operation = match call.name.as_str() {
             "read_text" => native::ReadText::deserialize(&call.arguments).map(Operation::Read),
             "find" => native::Find::deserialize(&call.arguments).map(Operation::Find),
+            "write_text" if self.write_enabled => {
+                native::write::WriteText::deserialize(&call.arguments).map(Operation::Write)
+            }
             _ => return Err(ToolError::UnknownTool),
         }
         .map_err(|_| ToolError::InvalidArguments)?;
@@ -110,6 +196,7 @@ impl<'a> Registry<'a> {
             match operation {
                 Operation::Read(args) => native::read(&root, args),
                 Operation::Find(args) => args.run(&root),
+                Operation::Write(args) => native::write::write(&root, args),
             }
         })
         .await

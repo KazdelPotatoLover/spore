@@ -4,11 +4,16 @@ use std::sync::{Arc, LazyLock};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub mod composite;
+#[cfg(unix)]
+pub mod exec;
 pub mod executor;
 mod native;
 pub mod registry;
 #[cfg(unix)]
 pub mod script;
+
+pub use composite::Composite;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]

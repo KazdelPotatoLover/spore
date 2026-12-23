@@ -1,0 +1,193 @@
+//! 验证受限写入、受控命令执行与产物落盘、工具组合器以及技能工具桥接。
+use serde_json::json;
+use spore::skill::tools::{SkillCatalog, SkillTools};
+#[cfg(unix)]
+use spore::tool::exec::ExecPolicy;
+use spore::tool::registry::Registry;
+use spore::tool::{Composite, ToolCall, ToolError, Tools};
+use std::fs;
+use std::sync::Arc;
+#[cfg(unix)]
+use std::time::Duration;
+
+#[cfg(unix)]
+#[tokio::test]
+async fn write_text_and_exec_spillover_preserve_boundaries_and_artifacts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut reg = Registry::with_allowed_list(
+        dir.path(),
+        ["read_text", "find", "write_text", "exec"]
+            .into_iter()
+            .map(String::from),
+    )
+    .unwrap();
+    reg.enable_write().unwrap();
+    let policy = ExecPolicy {
+        preview_bytes: 256,
+        max_capture_bytes: 32 * 1024,
+        default_timeout: Duration::from_secs(5),
+        max_timeout: Duration::from_secs(10),
+        ..ExecPolicy::default()
+    };
+    reg.enable_exec(policy).unwrap();
+
+    // write_text 拒绝越界路径
+    let escape = reg
+        .invoke(&ToolCall {
+            id: "w0".into(),
+            name: "write_text".into(),
+            arguments: json!({"path": "../evil.txt", "content": "nope"}),
+        })
+        .await;
+    assert_eq!(escape.outcome, Err(ToolError::Denied));
+
+    // write_text 正常写入 + 追加
+    let w1 = reg
+        .invoke(&ToolCall {
+            id: "w1".into(),
+            name: "write_text".into(),
+            arguments: json!({"path": "scripts/gen.sh", "content": "i=0\nwhile [ $i -lt 40 ]; do\n"}),
+        })
+        .await;
+    assert!(w1.outcome.is_ok());
+    let w2 = reg
+        .invoke(&ToolCall {
+            id: "w2".into(),
+            name: "write_text".into(),
+            arguments: json!({
+                "path": "scripts/gen.sh",
+                "content": "echo \"line-$i-payload-marker-0123456789\"\ni=$((i+1))\ndone\n",
+                "append": true
+            }),
+        })
+        .await;
+    assert!(w2.outcome.is_ok());
+
+    // exec 执行大输出命令，验证自动落盘到 .spore_outputs/，且可通过 read_text 回查
+    let exec_res = reg
+        .invoke(&ToolCall {
+            id: "e1".into(),
+            name: "exec".into(),
+            arguments: json!({"command": "sh scripts/gen.sh"}),
+        })
+        .await
+        .outcome
+        .unwrap();
+    assert_eq!(exec_res["exit_code"], 0);
+    assert_eq!(exec_res["truncated"], true);
+    assert_eq!(exec_res["saved"], true);
+    let saved_path = exec_res["stdout_path"].as_str().unwrap();
+    assert!(saved_path.starts_with(".spore_outputs/"));
+
+    let found = reg
+        .invoke(&ToolCall {
+            id: "f1".into(),
+            name: "find".into(),
+            arguments: json!({"path": ".spore_outputs", "content": "line-39-payload"}),
+        })
+        .await
+        .outcome
+        .unwrap();
+    let offset = found["matches"][0]["offset"].as_u64().unwrap();
+    let tail = reg
+        .invoke(&ToolCall {
+            id: "r1".into(),
+            name: "read_text".into(),
+            arguments: json!({"path": saved_path, "offset": offset, "limit": 64}),
+        })
+        .await
+        .outcome
+        .unwrap();
+    assert!(tail["text"].as_str().unwrap().contains("line-39-payload"));
+
+    // 验证宿主密钥不会泄漏到 exec 子进程环境
+    let env_check = reg
+        .invoke(&ToolCall {
+            id: "e2".into(),
+            name: "exec".into(),
+            arguments: json!({"command": "printf '%s' \"$SPORE_API_KEY\""}),
+        })
+        .await
+        .outcome
+        .unwrap();
+    assert_eq!(env_check["stdout"], "");
+
+    // 验证超时回收进程组并归还信号量许可
+    let permits = Arc::new(tokio::sync::Semaphore::new(1));
+    let slot = permits.clone().acquire_owned().await.unwrap();
+    let timed_out = reg
+        .invoke_permitted(
+            &ToolCall {
+                id: "e3".into(),
+                name: "exec".into(),
+                arguments: json!({"command": "sleep 5", "timeout_sec": 1}),
+            },
+            slot,
+        )
+        .await;
+    assert_eq!(timed_out.outcome, Err(ToolError::Timeout));
+    assert_eq!(permits.available_permits(), 1);
+}
+
+#[tokio::test]
+async fn skill_tools_compose_with_registry_and_serve_progressive_loading() {
+    let root = tempfile::tempdir().unwrap();
+    let skill_dir = root.path().join("skills/demo-guide");
+    fs::create_dir_all(skill_dir.join("references")).unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: demo-guide\ndescription: 通用检查流程\n---\n第一步先核对输入。\n",
+    )
+    .unwrap();
+    fs::write(
+        skill_dir.join("references/checklist.txt"),
+        "检查项A\n检查项B\n",
+    )
+    .unwrap();
+
+    let catalog = Arc::new(SkillCatalog::load(&root.path().join("skills")).unwrap());
+    assert_eq!(catalog.len(), 1);
+    let ws = root.path().join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    let reg = Registry::with_allowed_list(&ws, ["read_text".into()]).unwrap();
+    let skills = SkillTools::new(catalog, vec!["read_text".into()]);
+    let combined = Composite::new(reg, skills).unwrap();
+
+    let listed = combined
+        .invoke(&ToolCall {
+            id: "s1".into(),
+            name: "skill_list".into(),
+            arguments: json!({}),
+        })
+        .await
+        .outcome
+        .unwrap();
+    assert_eq!(listed["skills"][0]["name"], "demo-guide");
+
+    let active = combined
+        .invoke(&ToolCall {
+            id: "s2".into(),
+            name: "skill_activate".into(),
+            arguments: json!({"name": "demo-guide"}),
+        })
+        .await
+        .outcome
+        .unwrap();
+    assert!(
+        active["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("第一步先核对输入")
+    );
+
+    let res = combined
+        .invoke(&ToolCall {
+            id: "s3".into(),
+            name: "skill_resource".into(),
+            arguments: json!({"name": "demo-guide", "path": "references/checklist.txt"}),
+        })
+        .await
+        .outcome
+        .unwrap();
+    assert!(res["text"].as_str().unwrap().contains("检查项B"));
+}
