@@ -7,8 +7,8 @@ publish = false
 [features]
 console = []
 
-[[test]]
-name = "workbench"
+[[example]]
+name = "console"
 path = "console/main.rs"
 required-features = ["console"]
 
@@ -31,4 +31,5 @@ rustix = { version = "1", features = ["process", "fs"] }
 
 [dev-dependencies]
 getrandom = "0.4"
+httparse = "1"
 tokio = { version = "1", features = ["net", "test-util"] }

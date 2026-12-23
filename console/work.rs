@@ -620,7 +620,7 @@ fn saved_catalog_is_not_a_credential_grant() {
     let root = tmp.path().join("reports");
     std::fs::create_dir(&root).unwrap();
     let open = || {
-        let s = Session::new();
+        let s = Session::new("127.0.0.1:7878".into());
         s.bench
             .lock()
             .unwrap()
@@ -682,7 +682,7 @@ fn attachments_are_limited_and_not_paths() {
 
 #[tokio::test(start_paused = true)]
 async fn follow_up_switch_stop_and_delete() {
-    let s = Session::new();
+    let s = Session::new("127.0.0.1:7878".into());
     let send = |chat: Option<&String>, goal: &str| {
         s.start(Submission {
             goal: goal.into(),
@@ -721,7 +721,7 @@ async fn follow_up_switch_stop_and_delete() {
 
 #[tokio::test(start_paused = true)]
 async fn reject_replay_even_after_completion() {
-    let session = Session::new();
+    let session = Session::new("127.0.0.1:7878".into());
     let ticket = session.state()["ticket"].as_str().unwrap().to_string();
     let request = || Submission {
         settings: Default::default(),
@@ -777,7 +777,7 @@ async fn loopback_usage_tools_and_failure_are_isolated() {
     std::fs::create_dir(dir.path().join("inputs")).unwrap();
     std::fs::write(dir.path().join("inputs/test.txt"), "本地私有资料").unwrap();
     std::fs::write(&cfg,format!("endpoint='http://{}/'\nmodel='test'\nworkspace='inputs'\nmax_calls=4\nmax_output_tokens=128\ntools=['find','read_text']",mock.local_addr().unwrap())).unwrap();
-    let mut s = Session::new();
+    let mut s = Session::new("127.0.0.1:7878".into());
     s.profiles
         .push(super::profile::Profile::open(&cfg).unwrap());
     let submit = |files| {
