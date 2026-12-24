@@ -637,7 +637,14 @@ where
     if status != "completed"
         && let Some(summary) = agent.progress_summary()
     {
-        save_wave_digest(&task_ws, wave, &final_record, agent.model_calls(), &summary);
+        save_wave_digest(
+            &task_ws,
+            wave,
+            &final_record,
+            agent.model_calls(),
+            &summary,
+            &snap.partial_answers,
+        );
     }
     let db_state = if status == "completed" {
         "completed"
@@ -869,10 +876,17 @@ fn save_wave_digest(
     record: &TaskRecord,
     wave_calls: usize,
     summary: &str,
+    partial_answers: &[String],
 ) {
     let reason = record.stop_reason.as_deref().unwrap_or("Unknown");
+    let partial_note = if partial_answers.is_empty() {
+        String::new()
+    } else {
+        let joined = partial_answers.join(" ; ");
+        format!("；已有部分通过提交=[{}]", head_utf8(&joined, 240))
+    };
     let line = format!(
-        "Wave {wave}: stop={reason}, calls={wave_calls}(累计{}), submits={}, {summary}\n",
+        "Wave {wave}: stop={reason}, calls={wave_calls}(累计{}), submits={}, {summary}{partial_note}\n",
         record.model_calls, record.submissions
     );
     let path = workspace.join(".spore_handoff.txt");

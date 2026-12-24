@@ -55,6 +55,8 @@ pub enum JudgmentStatus {
         submitted_ms: u64,
         solved_count: u32,
         total_count: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     Accepted {
         submitted_ms: u64,
