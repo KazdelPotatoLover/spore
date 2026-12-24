@@ -17,6 +17,9 @@ mod research;
 mod responses;
 #[path = "openai/sessions.rs"]
 mod sessions;
+#[cfg(feature = "console")]
+#[path = "openai/workbench.rs"]
+mod workbench;
 
 // 仅监听系统分配的回环端口，每次响应后断开，方便逐轮检查请求。
 async fn receive(listener: &TcpListener) -> (TcpStream, Value, usize) {

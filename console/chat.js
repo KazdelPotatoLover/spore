@@ -88,7 +88,10 @@ function controls(){
   byId('openTools').disabled=blocked || !!here;
   goal.readOnly=busy;
   set('modelLabel',profile()?.name || '选择模型');
-  set('toolLabel',limits?.tools.length ? '工具 · '+limits.tools.length : '工具');
+  const deep=limits?.mode==='deep';
+  byId('openTools').classList.toggle('deep',deep);
+  byId('openTools').title=deep?'工具设置 · 深度任务':'工具设置 · 日常对话';
+  set('toolLabel',deep?'深度任务':limits?.tools.length ? '工具 · '+limits.tools.length : '工具');
   set('connection',connectionLost?'本机服务连接中断，请刷新页面。':snapshot?.save_error?'当前回答未能保存，请检查本机磁盘。':
     projectId && !project()?'项目已移除，此会话仅供回看。':run && !here?'另一会话正在执行。':'');
 }
@@ -103,7 +106,8 @@ function choose(id,prior){
   modelId=id;
   const g=grants();
   limits={calls:Math.min(g.calls,prior?.calls ?? g.calls),output:Math.min(g.output,prior?.output ?? g.output),
-    tools:g.tools.filter(t=>!prior?.tools || prior.tools.includes(t)),parallel:prior?.parallel || 4,reviewers:0};
+    tools:g.tools.filter(t=>!prior?.tools || prior.tools.includes(t)),parallel:prior?.parallel || 4,reviewers:0,
+    mode:'daily',read_kib:prior?.read_kib ?? 4};
   problem();controls();
 }
 function startSelection(chat){
@@ -169,15 +173,26 @@ byId('upload').onchange = async event => {
   finally { reading = false; controls(); }
 };
 
+function modeHelp(){
+  set('modeHelp',byId('runMode').value==='deep'
+    ? '仅本轮启用。主任务至少需要 3 次请求，分阶段复用证据，最后一次只回答。连续截断最多重试 2 次，接力和重试都计入本轮预算。'
+    : '不自动接力。每次输出被截断后只重试 1 次，计入本轮请求上限。');
+}
+byId('runMode').onchange=modeHelp;
 byId('openTools').onclick=()=>{
   const p=profile();if(!p)return settings();
   set('settingsScope',p.name+' · '+(project()?.name || '普通会话'));
   const g=grants();
   const box=byId('grants');box.replaceChildren();
+  byId('runMode').value=limits.mode;modeHelp();
+  byId('pageField').hidden=!g.tools.includes('read_text');
+  byId('readKiB').value=limits.read_kib;
+  byId('readKiB').disabled=!limits.tools.includes('read_text');
   if(!g.tools.length)box.textContent='当前没有已授权的目录工具。';
   for(const t of g.tools){
     const label=append(box,'label','');const input=append(label,'input','');input.type='checkbox';input.value=t;
     input.checked=limits.tools.includes(t);label.append(t==='find'?'查找资料':'读取文本');
+    if(t==='read_text')input.onchange=()=>{byId('readKiB').disabled=!input.checked;};
   }
   byId('maxCalls').max=g.calls;byId('maxOutput').max=g.output;
   byId('maxCalls').value=limits.calls;byId('maxOutput').value=limits.output;
@@ -188,8 +203,9 @@ byId('save').onclick = () => {
   if (profile()) {
     for (const field of document.querySelectorAll('#limits input')) if (!field.reportValidity()) return;
     const calls = +byId('maxCalls').value, reviewers = +byId('reviewers').value;
-    if (reviewers && calls < reviewers+3) return set('settingsError','请为主任务保留至少三次请求。');
-    limits = {calls,reviewers,output:+byId('maxOutput').value,parallel:+byId('parallel').value,
+    const mode=byId('runMode').value;
+    if ((reviewers || mode==='deep') && calls < reviewers+3) return set('settingsError','请为主任务保留至少三次请求。');
+    limits = {mode,read_kib:+byId('readKiB').value,calls,reviewers,output:+byId('maxOutput').value,parallel:+byId('parallel').value,
       tools:Array.from(document.querySelectorAll('#grants :checked'),box => box.value)};
   }
   byId('toolSettings').close(); controls();
@@ -222,6 +238,8 @@ function showStats(turn) {
   set('duration',state ? (state.elapsed/1000).toFixed(1)+' s' : '–');
   const flight = state?.rows.filter(r => r.phase === 'model').length;
   const missing = state ? Math.max(0,calls-state.reported-flight) : 0;
+  set('recovery',state?.handoffs || state?.truncation_retries ?
+    '任务接力 '+(state.handoffs || 0)+' 次 · 截断重试 '+(state.truncation_retries || 0)+' 次' : '');
   set('receipts',!state ? '发送后显示本轮用量。' :
     '在途 '+flight+' · 已回执 '+state.reported+' · 未回执 '+missing+(missing?'（不代表免费）':''));
   const total = turns.slice(0,-1).reduce((n,t) => n+(t.state?.tokens || 0),0) + (state?.tokens || 0);
@@ -237,7 +255,7 @@ function drawTurn(node, turn) {
   for (const name of turn.attachments) append(question,'small','附件 · '+name);
   const bar = append(node,'div',''); bar.className = 'brandLine';
   bar.append(document.querySelector('#sidebar .brand').cloneNode(true));
-  append(bar,'b','Spore'); append(bar,'small',turn.model);
+  append(bar,'b','Spore'); append(bar,'small',turn.model+(turn.settings?.mode==='deep'?' · 深度任务':''));
   append(bar,'time',new Date(turn.time*1000).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}));
   const reply = append(node,'div',''); reply.className = 'reply';
   if (turn.state?.tool_calls) {
@@ -385,8 +403,9 @@ byId('preview').onclick=()=>{
   const payload={goal:text,confirmed:true,ticket:snapshot.ticket,profile:p.id,files:!!projectId,chat:chatId || null,
     attachments:[...attachments],settings:{...limits,project:projectId,transfer}};
   const scope=[p.model+' · '+p.endpoint,project()?'只读目录：'+project().path:'不读取目录',
-    '工具：'+(limits.tools.join('、') || '无')+' · 并发 '+limits.parallel+' · 复核 '+(limits.reviewers || '关闭'),
-    '最多 '+limits.calls+' 次请求，每次输出最多 '+limits.output+' Token',
+    limits.mode==='deep'?'深度任务 · 本轮自动接力，连续截断最多重试 2 次':'日常对话 · 不接力，连续截断最多重试 1 次',
+    '工具：'+(limits.tools.join('、') || '无')+(limits.tools.includes('read_text')?' · 每页 '+limits.read_kib+' KiB':'')+' · 并发 '+limits.parallel+' · 复核 '+(limits.reviewers || '关闭'),
+    '本轮最多 '+limits.calls+' 次请求（含重试和复核），每次输出最多 '+limits.output+' Token',
     '附带近 '+(listing.chat?.context || 0)+' 轮问答，不附历史文件原文。'];
   if(attachments.length)scope.push('本轮附件：'+attachments.map(f=>f.name+'（'+bytes(f.text)+' 字节）').join('、'));
   review(transfer?'确认更换模型并发送历史？':'确认发送',text,scope.join('\n'),

@@ -36,6 +36,7 @@ pub struct OpenAi {
     tokens: u64,
     retry_after: Option<Duration>,
     output_limit: Option<u64>,
+    adaptive_cap: u64,
     timeout: Duration,
 }
 
@@ -59,8 +60,15 @@ impl OpenAi {
             tokens: 0,
             retry_after: None,
             output_limit: None,
+            adaptive_cap: 24_576,
             timeout,
         })
+    }
+
+    /// 限制截断恢复时可增长的范围。工作台确认的每次输出上限不是起始建议值。
+    #[cfg(feature = "console")]
+    pub(crate) fn cap_adaptation(&mut self, tokens: u64) {
+        self.adaptive_cap = self.adaptive_cap.min(tokens);
     }
 
     /// 配置单次 HTTP 模型请求超时（范围 1–300 秒），适配较慢的推理模型。
@@ -341,14 +349,13 @@ impl Model for OpenAi {
         self.response_issue == Some(ResponseIssue::MaxOutputTokens)
     }
     fn bump_output_limit(&mut self) -> bool {
-        const ADAPTIVE_CAP: u64 = 24_576;
         let Some(current) = self.output_limit else {
             return false;
         };
-        if current >= ADAPTIVE_CAP {
+        if current >= self.adaptive_cap {
             return false;
         }
-        let bumped = current.saturating_mul(3).div_ceil(2).min(ADAPTIVE_CAP);
+        let bumped = current.saturating_mul(3).div_ceil(2).min(self.adaptive_cap);
         if bumped > current {
             self.output_limit = Some(bumped);
             true

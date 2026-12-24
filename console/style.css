@@ -83,6 +83,7 @@ textarea::placeholder,input::placeholder { color:var(--dim); opacity:.87 }
 .toolbar { justify-content:flex-start; font-size:13px; gap:4px }
 .toolbar button { padding:0 9px; gap:6px }
 #openTools { flex:none }
+#openTools.deep { background:var(--accent-bg); color:var(--accent) }
 #model { margin-left:auto; font-weight:550; min-width:0; max-width:50%; color:var(--fg) }
 #model .icon { width:14px }
 #preview,#stop { width:38px; min-height:38px; background:var(--button); color:white; border-radius:50% }

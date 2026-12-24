@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use spore::{
     agent::{Agent, State, Task},
     kernel::runtime::Runtime,
+    live::WorkbenchMode,
     tool::FixtureTools,
 };
 use std::{
@@ -30,6 +31,9 @@ pub struct Submission {
 #[derive(Default, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
+    #[serde(default)]
+    mode: WorkbenchMode,
+    read_kib: Option<usize>,
     #[serde(default)]
     project: String,
     #[serde(default)]
@@ -447,6 +451,8 @@ impl Session {
         let prompt = goal.clone();
         let job = if profile == 0 {
             if files
+                || settings.mode != WorkbenchMode::Daily
+                || settings.read_kib.is_some()
                 || reviewers != 0
                 || !attachments.is_empty()
                 || settings.tools.is_some()
@@ -472,15 +478,16 @@ impl Session {
             if !files && !tools.is_empty() {
                 return Err("未授权资料目录，不能启用文件工具");
             }
-            let config = p.config.restricted(
-                tools,
-                settings.calls.unwrap_or(calls),
-                settings.output.unwrap_or(output),
-            )?;
+            let config = p
+                .config
+                .restricted(
+                    tools,
+                    settings.calls.unwrap_or(calls),
+                    settings.output.unwrap_or(output),
+                )?
+                .with_workbench_settings(settings.mode, settings.read_kib)?;
             let goal = attach(&goal, &attachments)?;
-            if reviewers > 0 && config.limits().0 < reviewers + 3 {
-                return Err("请为主任务保留至少三次请求");
-            }
+            config.main_calls(reviewers)?;
             let client = p
                 .client
                 .clone()
@@ -919,5 +926,24 @@ async fn loopback_usage_tools_and_failure_are_isolated() {
         assert_eq!(failed["outcome"]["Err"],"Model(Unauthorized)");
         assert_eq!(failed["state"]["tokens"],0);
         assert!(!failed.to_string().contains("不可展示"));
+
+        let request = |mode:&str, calls:usize| serde_json::from_value::<Submission>(json!({
+            "ticket":s.state()["ticket"],"profile":1,"goal":"核对资料","confirmed":true,"files":true,
+            "settings":{"mode":mode,"calls":calls,"output":64}
+        }));
+        assert!(request("competition",4).is_err());
+        assert!(s.start(request("deep",2).unwrap()).is_err());
+        let id = s.start(request("deep",3).unwrap()).unwrap();
+        let lookup = json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[call("r","read_text",json!({"path":"test.txt"}))]}}]});
+        serve(200,lookup.clone()).await;
+        serve(200,lookup.clone()).await;
+        // 最后一次只准回答，即使服务忽略工具列表也不能再执行读取。
+        let final_request = serve(200,lookup).await;
+        assert!(final_request.get("tools").is_none());
+        let end = finish().await;
+        assert_eq!(end["outcome"]["Err"],"RoundLimit");
+        assert_eq!(end["state"]["tool_calls"],2);
+        assert_eq!(s.chats(&id)["chat"]["turns"][0]["settings"]["mode"],"deep");
+        assert!(!s.chats(&id).to_string().contains("本地私有资料"));
     }).await.unwrap();
 }

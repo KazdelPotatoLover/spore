@@ -25,12 +25,29 @@ pub struct Report {
     pub unreported_calls: usize,
 }
 
+/// 只允许工作台逐轮选择，不通过单题 TOML 改变命令行或比赛策略。
+#[cfg(feature = "console")]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkbenchMode {
+    #[default]
+    Daily,
+    Deep,
+}
+
+#[cfg(feature = "console")]
+#[derive(Clone, Copy)]
+struct Workbench {
+    mode: WorkbenchMode,
+    read_bytes: usize,
+}
+
 #[derive(Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[cfg(feature = "console")]
     #[serde(skip)]
-    project: bool,
+    workbench: Option<Workbench>,
     endpoint: String,
     model: String,
     workspace: PathBuf,
@@ -63,15 +80,50 @@ impl Config {
         {
             return Err("工作台工具或预算无效");
         }
-        Ok(Self {
-            project: true,
+        Self {
+            workbench: None,
             endpoint: endpoint.into(),
             model: model.into(),
             workspace,
             tools,
             max_calls: calls,
             max_output_tokens: output,
-        })
+        }
+        .with_workbench_settings(WorkbenchMode::Daily, None)
+    }
+
+    #[cfg(feature = "console")]
+    pub fn with_workbench_settings(
+        mut self,
+        mode: WorkbenchMode,
+        read_kib: Option<usize>,
+    ) -> Result<Self, &'static str> {
+        let kib = read_kib.unwrap_or(4);
+        if !matches!(kib, 1 | 2 | 4) {
+            return Err("文本单页上限只能是 1、2 或 4 KiB");
+        }
+        self.workbench = Some(Workbench {
+            mode,
+            read_bytes: kib * 1024,
+        });
+        Ok(self)
+    }
+
+    /// 在工作台保存本轮之前和内核实际派发之前执行同一份预算检查。
+    pub fn main_calls(&self, reviewers: usize) -> Result<usize, &'static str> {
+        if reviewers > 3 || (reviewers != 0 && self.max_calls < reviewers + 3) {
+            return Err("每个子任务预留一次请求，主任务至少需要三次");
+        }
+        let main_calls = self.max_calls - reviewers;
+        #[cfg(feature = "console")]
+        if main_calls < 3
+            && self
+                .workbench
+                .is_some_and(|w| w.mode == WorkbenchMode::Deep)
+        {
+            return Err("深度任务需为主任务保留至少三次请求");
+        }
+        Ok(main_calls)
     }
 
     pub fn load(path: &Path) -> Result<Self, &'static str> {
@@ -152,9 +204,7 @@ impl Config {
         dialogue: &[(&str, &str)],
         reviewers: usize,
     ) -> Result<Report, &'static str> {
-        if reviewers > 3 || (reviewers != 0 && self.max_calls < reviewers + 3) {
-            return Err("每个子任务预留一次请求，主任务至少需要三次");
-        }
+        let main_calls = self.main_calls(reviewers)?;
         if goal.trim().is_empty() {
             return Err("任务目标须为非空文本");
         }
@@ -168,16 +218,31 @@ impl Config {
         }
         let allowed = |name: &str| self.tools.iter().any(|n| n == name);
         let tools = Registry::new(&self.workspace, &allowed).map_err(|_| "无法打开单题工作目录")?;
-        #[cfg(feature = "console")]
-        let tools = tools.project_privacy(self.project);
         model.set_output_limit(self.max_output_tokens);
         let task = Task {
             id: "single".into(),
             goal: goal.into(),
         };
         let deadline = Instant::now() + Duration::from_secs(120);
-        let mut agent =
-            Agent::new(&task, self.max_calls - reviewers, deadline).with_dialogue(dialogue);
+        let mut agent = Agent::new(&task, main_calls, deadline).with_dialogue(dialogue);
+        #[cfg(feature = "console")]
+        let tools = if let Some(workbench) = self.workbench {
+            let mut tools = tools.project_privacy(true);
+            tools.set_read_page_limit(workbench.read_bytes);
+            model.cap_adaptation(self.max_output_tokens);
+            match workbench.mode {
+                WorkbenchMode::Daily => agent.set_truncation_retries(1),
+                WorkbenchMode::Deep => {
+                    agent.set_truncation_retries(2);
+                    model.set_output_limit(self.max_output_tokens.min(1024));
+                    let wave_calls = main_calls.div_ceil(2).min(8);
+                    agent.track_progress(std::num::NonZeroUsize::new(wave_calls));
+                }
+            }
+            tools
+        } else {
+            tools
+        };
         let validate = |s: &str| expected.is_none_or(|answer| s.trim() == answer);
         let reads = if reviewers == 0 {
             let mut tools = tools;

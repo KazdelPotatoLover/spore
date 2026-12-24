@@ -172,6 +172,15 @@ The [launcher](examples/workbench.sh) defaults to [examples/live.toml](examples/
 - Follow-ups reuse recent successful question/answer pairs (24 KiB internal JSON budget), not raw tool transcripts. Changing models requires explicit confirmation before sharing history; changing projects requires a new chat. Use Ctrl+K to search projects and messages. The last 20 search terms and the theme preference are local to the browser origin. Use **设置 → 外观** for system, light or dark mode.
 - **工具 / 运行详情**: Narrow tool access and request/output limits or set tool concurrency (1–4). Restrictions carry over. Optional reviewers default to off each turn. Each of 1–3 reviewers reserves one request and inherits no tools or conversation; at least three requests must remain for the parent. Inspect activity, usage receipts and memory. One chat turn runs at a time. Stopping cannot recall requests already sent.
 
+Choose **工具 → 本轮运行模式** before sending. Both modes share the confirmed request budget, per-request output ceiling and 120-second deadline. Only explicit length truncation triggers regeneration. The workbench discards partial output and never executes a partial tool call.
+
+| Mode | Behavior |
+| --- | --- |
+| 日常对话 (default) | At most one retry for consecutive truncations, no handoff. |
+| 深度任务 (this turn only) | Requires at least three parent requests after reserving reviewers. Stages reuse evidence and tool counts, prompt a change of approach when stuck and reserve the last request for answering without tools. The parent starts at up to 1,024 output tokens and can raise the limit on up to two consecutive retries, never above the confirmed ceiling. |
+
+Projects with read access can select a page size of 1, 2 or 4 KiB (default 4 KiB). **运行详情** shows handoff and truncation retry counts. Handoffs do not reset the stagnation guard or write files to the project. Stopped or interrupted turns do not restart automatically.
+
 Only exact endpoints approved at launch can use the terminal credential. To authorize a saved model, stop the old instance and run `bash examples/workbench.sh --endpoint '<trusted full HTTPS URL>'`. Alternatively, pass up to 16 trusted `--config` files using the [live task fields](#live-tasks). Only authorize services intended for the same key. HTTP loopback fixtures receive no key. A confirmed model test sends a single message and may incur charges.
 
 Use only on a trusted single-user machine. Do not forward the port. Projects, non-secret model settings and up to 32 conversations of 32 turns each persist in local unencrypted SQLite at `~/.local/share/spore/workbench.sqlite3`. Set `SPORE_DATA_DIR` to choose another private directory (mode 700, one instance per directory). Closing a tab does not stop execution. Restarting restores history without resending messages. **设置 → 数据与隐私** can clear chats.

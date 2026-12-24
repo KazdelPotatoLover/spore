@@ -88,7 +88,7 @@
       <div class="line"><span id="runInfo">当前会话</span><span id="phase" class="pill">等待消息</span></div>
       <div id="tree"></div>
       <div class="figures"><div>模型请求<b id="calls">–</b></div><div>工具调用<b id="toolCount">–</b></div><div>已确认 Token<b id="tokens">–</b></div><div>本轮耗时<b id="duration">–</b></div></div>
-      <p id="receipts"></p><p id="totalUsage"></p>
+      <p id="recovery"></p><p id="receipts"></p><p id="totalUsage"></p>
       <h3>本轮工具</h3><div id="tools"></div>
       <h3>实时内存</h3>
       <div class="readings">
@@ -125,6 +125,11 @@
     <div class="line"><h2 id="toolsTitle">工具与运行限制</h2><button class="square" data-close="toolSettings" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <p id="settingsScope"></p>
     <section id="limits">
+      <div class="fields">
+        <label>本轮运行模式<select id="runMode" aria-describedby="modeHelp"><option value="daily">日常对话</option><option value="deep">深度任务</option></select></label>
+        <label id="pageField">单页读取上限<select id="readKiB"><option value="1">1 KiB</option><option value="2">2 KiB</option><option value="4">4 KiB</option></select></label>
+      </div>
+      <p id="modeHelp"></p>
       <h3>本轮工具权限</h3><div id="grants"></div>
       <h3>本轮资源上限</h3>
       <div class="fields">
