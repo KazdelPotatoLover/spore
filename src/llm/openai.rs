@@ -64,7 +64,7 @@ impl OpenAi {
             tokens: 0,
             retry_after: None,
             output_limit: None,
-            adaptive_cap: 24_576,
+            adaptive_cap: 16_384,
             timeout,
             streaming: false,
             reasoning_passthrough: false,

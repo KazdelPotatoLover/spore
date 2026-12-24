@@ -270,3 +270,112 @@ async fn chat_streaming_parses_sse_and_preserves_reasoning_content() {
         }
     )));
 }
+
+#[tokio::test]
+async fn truncation_permanently_clears_prior_reasoning_and_checkpoint_fires() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let srv = async {
+        // 第 1 轮：返回工具调用与 reasoning_content
+        let (sock1, body1) = read_http_json(&listener).await;
+        assert_eq!(body1["max_tokens"], 12288);
+        write_http_json(
+            sock1,
+            &json!({
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "reasoning_content": "第一轮长思维链",
+                        "tool_calls": [{
+                            "id": "c1",
+                            "type": "function",
+                            "function": {"name": "ping", "arguments": "{\"x\":1}"}
+                        }]
+                    }
+                }],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 10}
+            }),
+        )
+        .await;
+
+        // 第 2 轮：应看到第一轮 reasoning_content，并模拟 length 截断
+        let (sock2, body2) = read_http_json(&listener).await;
+        assert!(body2.to_string().contains("第一轮长思维链"));
+        write_http_json(
+            sock2,
+            &json!({
+                "choices": [{
+                    "finish_reason": "length",
+                    "message": {"role": "assistant", "content": "截断前输出..."}
+                }],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 12288}
+            }),
+        )
+        .await;
+
+        // 第 3 轮：max_tokens 封顶在 16384，旧思维链已永久清除，且携带截断纠偏反馈
+        let (sock3, body3) = read_http_json(&listener).await;
+        assert_eq!(body3["max_tokens"], 16384);
+        let s3 = body3.to_string();
+        assert!(!s3.contains("第一轮长思维链"));
+        assert!(s3.contains("截断"));
+        write_http_json(
+            sock3,
+            &json!({
+                "choices": [{
+                    "finish_reason": "tool_calls",
+                    "message": {
+                        "role": "assistant",
+                        "reasoning_content": "恢复后新思路",
+                        "tool_calls": [{
+                            "id": "c2",
+                            "type": "function",
+                            "function": {"name": "ping", "arguments": "{\"x\":2}"}
+                        }]
+                    }
+                }],
+                "usage": {"prompt_tokens": 25, "completion_tokens": 10}
+            }),
+        )
+        .await;
+
+        // 第 4 轮：第 3 轮工具完成后触发 checkpoint_interval=3，既不回弹第一轮旧思维链，也清空恢复后思维链并注入阶段检查
+        let (sock4, body4) = read_http_json(&listener).await;
+        let s4 = body4.to_string();
+        assert!(!s4.contains("第一轮长思维链"));
+        assert!(!s4.contains("恢复后新思路"));
+        assert!(s4.contains("阶段检查"));
+        write_http_json(
+            sock4,
+            &json!({
+                "choices": [{
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": "ok"}
+                }],
+                "usage": {"prompt_tokens": 30, "completion_tokens": 4}
+            }),
+        )
+        .await;
+    };
+
+    let mut model = OpenAi::new(&format!("http://{addr}/v1/chat/completions"), "m")
+        .unwrap()
+        .with_reasoning_passthrough(true);
+    spore::llm::Model::set_output_limit(&mut model, 12288);
+    let mut tools = spore::tool::FixtureTools::default();
+    let task = Task {
+        id: "t-prune".into(),
+        goal: "测试思维链清理与阶段检查".into(),
+    };
+    let mut agent = Agent::new(&task, 6, Instant::now() + Duration::from_secs(5));
+    agent.set_truncation_retries(2);
+    agent.set_checkpoint_interval(3);
+    tokio::join!(
+        agent.run(&mut model, &mut tools, Instant::now, |s| s == "ok"),
+        srv
+    );
+    assert_eq!(agent.state(), &State::Completed("ok".into()));
+    assert_eq!(agent.model_calls(), 4);
+}

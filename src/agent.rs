@@ -54,6 +54,7 @@ pub struct Agent<'a> {
     output_limit: usize,
     max_truncation_retries: u8,
     progress: Option<Box<progress::Progress>>,
+    checkpoint_interval: usize,
     summarize: fn(&serde_json::Value) -> Option<String>,
     observer: Option<Arc<dyn Observer>>,
     repeats: u8,
@@ -75,6 +76,7 @@ impl<'a> Agent<'a> {
             output_limit: context::OUTPUT_BYTES,
             max_truncation_retries: 0,
             progress: None,
+            checkpoint_interval: 0,
             summarize: |_| None,
             observer: None,
             repeats: 0,
@@ -98,6 +100,11 @@ impl<'a> Agent<'a> {
     /// 设置输出长度截断（`finish_reason=length` / `max_output_tokens`）时的可恢复引导次数，默认 0。
     pub fn set_truncation_retries(&mut self, retries: u8) {
         self.max_truncation_retries = retries;
+    }
+
+    /// 设置长会话阶段性反思提醒的轮次间隔（0 表示关闭），到达间隔时清空旧思维链并注入换路提示。
+    pub fn set_checkpoint_interval(&mut self, rounds: usize) {
+        self.checkpoint_interval = rounds;
     }
 
     /// 挂载轻量运行事件观测器，未设置时零额外开销。
@@ -129,10 +136,42 @@ impl<'a> Agent<'a> {
         &self.latest.exchanges
     }
 
+    fn clear_prior_reasoning(&mut self) {
+        for round in &mut self.history {
+            round.reasoning = None;
+        }
+        self.latest.reasoning = None;
+    }
+
+    fn sweep_excess_reasoning(&mut self) {
+        const MAX_ACCUMULATED_REASONING_BYTES: usize = 64 * 1024;
+        if self.history.len() <= 2 {
+            return;
+        }
+        let total: usize = self
+            .history
+            .iter()
+            .filter_map(|r| r.reasoning.as_deref().map(str::len))
+            .sum();
+        if total > MAX_ACCUMULATED_REASONING_BYTES {
+            let keep_from = self.history.len() - 2;
+            for round in &mut self.history[..keep_from] {
+                round.reasoning = None;
+            }
+        }
+    }
+
     fn record(&mut self, round: Round) {
+        let has_feedback = round.feedback.is_some();
         let last = std::mem::replace(&mut self.latest, round);
         if !last.exchanges.is_empty() || last.assistant.is_some() {
             self.history.push(last);
+        }
+        if has_feedback {
+            // 用户/系统纠偏后永久清理此前历史中的推理链，避免下一轮重新回填旧思维链导致 KV Cache 抖动。
+            self.clear_prior_reasoning();
+        } else {
+            self.sweep_excess_reasoning();
         }
     }
 

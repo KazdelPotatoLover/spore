@@ -214,6 +214,7 @@ impl Agent<'_> {
                     #[cfg(feature = "console")]
                     crate::kernel::monitor::truncation_retry();
                     let _ = model.bump_output_limit();
+                    self.clear_prior_reasoning();
                     State::Ready
                 }
                 Err(error) => State::Stopped(StopReason::Model(error)),
@@ -302,18 +303,27 @@ impl Agent<'_> {
                     self.state = State::Stopped(StopReason::MismatchedResult);
                 } else {
                     self.latest.assistant = assistant;
-<<<<<<< HEAD
-                    self.record_tools(tools.definitions());
-=======
                     self.latest.reasoning = reasoning;
->>>>>>> 90f9363 (feat(llm): 支持 Chat Completions 增量 SSE 流式与可选思维链透传)
+                    self.record_tools(tools.definitions());
                     if let Some(answer) = tools.completed_answer() {
                         self.state = State::Completed(answer);
+                    } else if self.state == State::Ready
+                        && self.checkpoint_interval > 0
+                        && self.model_calls > 0
+                        && self.model_calls.is_multiple_of(self.checkpoint_interval)
+                        && self.latest.feedback.is_none()
+                    {
+                        self.clear_prior_reasoning();
+                        self.latest.feedback = Some(checkpoint_feedback());
                     }
                 }
             }
         }
     }
+}
+
+fn checkpoint_feedback() -> &'static str {
+    "阶段检查：当前任务已推进较多轮次仍未完成。请暂停对同一失败方案的微小修补，先用简短要点梳理已证实事实与已排除路径（可写入 PROGRESS.md），随后切换到新的分析切入点或更高效的验证方式；尽量在单轮内完成小脚本编写与执行以减少拆轮开销。"
 }
 
 fn truncation_feedback(retries: u8, can_execute: bool) -> &'static str {
