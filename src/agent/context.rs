@@ -5,7 +5,7 @@ use crate::tool::{ToolError, ToolResult};
 use serde_json::Value;
 
 pub(super) const INPUT_BYTES: usize = 64 * 1024;
-pub(super) const MAX_INPUT_BYTES: usize = 256 * 1024;
+pub(super) const MAX_INPUT_BYTES: usize = 512 * 1024;
 pub(super) const OUTPUT_BYTES: usize = 8192;
 pub(super) const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 
@@ -98,6 +98,10 @@ pub(super) fn prepare<'a>(
     summarize: fn(&Value) -> Option<String>,
 ) -> Option<(Request<'a>, usize)> {
     let mut bytes = encoded_len(&request)?;
+    if bytes > limit && request.reasoning.is_some() {
+        request.reasoning = None;
+        bytes = encoded_len(&request)?;
+    }
     if bytes > limit {
         *view = request.previous.to_vec();
         bytes -= compact(view, bytes - limit, summarize)?;
@@ -108,6 +112,18 @@ pub(super) fn prepare<'a>(
     }
     // 空历史的两个方括号已计入 request，后续只调整发生变化的部分。
     bytes += encoded_len(history)? - 2;
+    // 优先裁剪旧轮中的 reasoning_content，最大化保留完整工具调用与观测记录。
+    for round in history.iter_mut() {
+        if bytes <= limit {
+            break;
+        }
+        if round.reasoning.is_some() {
+            let before = encoded_len(round)?;
+            round.reasoning = None;
+            let after = encoded_len(round)?;
+            bytes -= before.saturating_sub(after);
+        }
+    }
     for round in history.iter_mut() {
         if bytes <= limit {
             break;
