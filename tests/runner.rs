@@ -355,6 +355,9 @@ async fn balanced_strategy_interleaves_fast_and_hard_questions() {
             "id": "balanced-paper",
             "deadline_ms": 60_000,
             "questions": [
+                {"id": "E500", "name": "E500", "description": "solve E500", "kind": "demo", "points": 500, "requires_env": true},
+                {"id": "E100", "name": "E100", "description": "solve E100", "kind": "demo", "points": 100, "requires_env": true},
+                {"id": "E200", "name": "E200", "description": "solve E200", "kind": "demo", "points": 200, "requires_env": true},
                 {"id": "Q500", "name": "Q500", "description": "solve Q500", "kind": "demo", "points": 500},
                 {"id": "Q400", "name": "Q400", "description": "solve Q400", "kind": "demo", "points": 400},
                 {"id": "Q300", "name": "Q300", "description": "solve Q300", "kind": "demo", "points": 300},
@@ -365,6 +368,9 @@ async fn balanced_strategy_interleaves_fast_and_hard_questions() {
         },
         "judge_ms": 5,
         "answers": {
+            "E500": "ans-E500",
+            "E100": "ans-E100",
+            "E200": "ans-E200",
             "Q500": "ans-Q500",
             "Q400": "ans-Q400",
             "Q300": "ans-Q300",
@@ -449,10 +455,12 @@ async fn balanced_strategy_interleaves_fast_and_hard_questions() {
     )
     .await
     .unwrap();
-    assert_eq!(summary.solved, 6);
-    // 2 快 + 1 难交错顺序：Q100A, Q100B, Q500, Q200, Q300, Q400
+    assert_eq!(summary.solved, 9);
+    // 先排无需环境的离线题（2 快 + 1 难），再排需要环境的在线题（2 快 + 1 难）
     assert_eq!(
         *seen_order.lock().unwrap(),
-        vec!["Q100A", "Q100B", "Q500", "Q200", "Q300", "Q400"]
+        vec![
+            "Q100A", "Q100B", "Q500", "Q200", "Q300", "Q400", "E100", "E200", "E500"
+        ]
     );
 }

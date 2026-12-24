@@ -640,28 +640,39 @@ fn order_questions(paper: &Paper, subset: &[Question], strategy: Strategy) -> Ve
         stages[idx] = Stage::Submitted(idx);
         ordered.push(sub_paper.questions[idx].clone());
     }
-    if strategy == Strategy::Balanced && ordered.len() > 2 {
-        // 按（难度升序, 分值升序, ID 升序）排列后做 2 快 + 1 难交错编排，
-        // 既让低分快题在前 10 分钟迅速落袋释放槽位，又让高分难题从 t=0 就开始完整连续长会话。
-        ordered.sort_by(|a, b| {
-            let da = a.difficulty.unwrap_or(1);
-            let db = b.difficulty.unwrap_or(1);
-            (da, a.points, a.id.as_str()).cmp(&(db, b.points, b.id.as_str()))
-        });
-        let mut mixed = Vec::with_capacity(ordered.len());
-        let mut left = 0usize;
-        let mut right = ordered.len();
-        let mut step = 0usize;
-        while left < right {
-            if step % 3 == 2 {
-                right -= 1;
-                mixed.push(ordered[right].clone());
-            } else {
-                mixed.push(ordered[left].clone());
-                left += 1;
+    if strategy == Strategy::Balanced && ordered.len() > 1 {
+        // 先将无需外部环境的离线静态题排在前面，再排需要在线环境的题目，避免开局静态题与有限环境槽位互相争抢；
+        // 每个分组内部按（难度升序, 分值升序, ID 升序）做 2 快 + 1 难交错编排，
+        // 既让低分快题迅速落袋释放槽位，又让高分难题尽早进入完整连续长会话。
+        let interleave = |mut group: Vec<Question>| -> Vec<Question> {
+            group.sort_by(|a, b| {
+                let da = a.difficulty.unwrap_or(1);
+                let db = b.difficulty.unwrap_or(1);
+                (da, a.points, a.id.as_str()).cmp(&(db, b.points, b.id.as_str()))
+            });
+            if group.len() <= 2 {
+                return group;
             }
-            step += 1;
-        }
+            let mut mixed = Vec::with_capacity(group.len());
+            let mut left = 0usize;
+            let mut right = group.len();
+            let mut step = 0usize;
+            while left < right {
+                if step % 3 == 2 {
+                    right -= 1;
+                    mixed.push(group[right].clone());
+                } else {
+                    mixed.push(group[left].clone());
+                    left += 1;
+                }
+                step += 1;
+            }
+            mixed
+        };
+        let (offline, online): (Vec<_>, Vec<_>) =
+            ordered.into_iter().partition(|q| !q.requires_env);
+        let mut mixed = interleave(offline);
+        mixed.extend(interleave(online));
         return mixed;
     }
     ordered

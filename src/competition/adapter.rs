@@ -12,6 +12,8 @@ pub struct Question {
     pub points: u32,
     pub difficulty: Option<u8>,
     pub hint_price: Option<u32>,
+    #[serde(default)]
+    pub requires_env: bool,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Paper {
