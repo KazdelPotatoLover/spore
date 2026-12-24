@@ -1,5 +1,7 @@
-//! 根据显式端点选择 Chat Completions 或 Responses。离线夹具不会创建客户端。
+//! 根据显式端点选择 Chat Completions、Responses 或 Messages。不自动回退协议。
+mod anthropic;
 mod responses;
+pub use anthropic::MESSAGES_VERSION;
 pub use responses::ResponseIssue;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -132,8 +134,12 @@ impl OpenAi {
         {
             return Err(ModelError::InvalidRequest);
         }
-        let mut header = HeaderValue::from_str(&format!("Bearer {key}"))
-            .map_err(|_| ModelError::InvalidRequest)?;
+        let mut header = if self.is_messages() {
+            HeaderValue::from_str(key)
+        } else {
+            HeaderValue::from_str(&format!("Bearer {key}"))
+        }
+        .map_err(|_| ModelError::InvalidRequest)?;
         header.set_sensitive(true);
         self.authorization = Some(header);
         Ok(self)
@@ -144,7 +150,11 @@ impl OpenAi {
         self.usage
     }
 
-    /// 最近一次 Responses 协议错误的脱敏分类。每次发起请求时重置。
+    fn is_messages(&self) -> bool {
+        self.url.path().trim_end_matches('/').ends_with("/messages")
+    }
+
+    /// 最近一次协议错误的脱敏分类。每次发起请求时重置。
     pub fn response_issue(&self) -> Option<ResponseIssue> {
         self.response_issue
     }
@@ -666,8 +676,14 @@ impl Model for OpenAi {
         self.retry_after = None;
         self.last_reasoning = None;
         let mut outgoing = self.client.post(self.url.clone());
+        let messages = self.is_messages();
         if let Some(auth) = &self.authorization {
-            outgoing = outgoing.header(AUTHORIZATION, auth.clone());
+            let name = if messages {
+                "x-api-key"
+            } else {
+                AUTHORIZATION.as_str()
+            };
+            outgoing = outgoing.header(name, auth.clone());
         }
         let responses = self
             .url
@@ -676,6 +692,8 @@ impl Model for OpenAi {
             .ends_with("/responses");
         let outgoing = if responses {
             responses::post(outgoing, self, request)
+        } else if messages {
+            anthropic::post(outgoing, self, request)
         } else {
             outgoing.json(&Body {
                 model: &self.model,
@@ -706,7 +724,7 @@ impl Model for OpenAi {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
-        let turn = if !responses && self.streaming && is_sse_content {
+        let turn = if !responses && !messages && self.streaming && is_sse_content {
             let (turn, reasoning, usage, issue) =
                 read_chat_sse(&mut response, idle_timeout).await?;
             self.usage = usage;
@@ -728,8 +746,13 @@ impl Model for OpenAi {
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            if responses {
-                responses::parse(&bytes, &mut self.usage)
+            if responses || messages {
+                let parse = if messages {
+                    anthropic::parse
+                } else {
+                    responses::parse
+                };
+                parse(&bytes, &mut self.usage)
                     .inspect_err(|issue| self.response_issue = Some(*issue))
                     .ok()
             } else {

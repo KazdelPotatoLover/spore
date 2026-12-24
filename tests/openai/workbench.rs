@@ -7,6 +7,39 @@ use spore::{
 use std::sync::Arc;
 
 #[tokio::test]
+async fn workbench_allows_long_answers_but_respects_the_saved_ceiling() {
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = |output| {
+        Config::workbench(
+            &format!(
+                "http://{}/v1/chat/completions",
+                server.local_addr().unwrap()
+            ),
+            "test",
+            dir.path().into(),
+            vec![],
+            8,
+            output,
+        )
+    };
+    assert!(cfg(16_384).is_ok() && cfg(16_385).is_err());
+    let cfg = cfg(8192).unwrap();
+    assert!(cfg.restricted(&[], 8, 8193).is_err());
+    let answer = "长回答".repeat(1500);
+    let reply = json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":answer}}]});
+    let rt = Arc::new(Runtime::new(1, 1, 1, 1).unwrap());
+    let run = cfg.run(&rt, cfg.client().unwrap(), "写文章", None, &[], 0);
+    let (report, request) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(run, serve(&server, 200, &reply))
+    })
+    .await
+    .unwrap();
+    assert_eq!(request["max_tokens"], 8192);
+    assert_eq!(report.unwrap().answer.unwrap(), answer);
+}
+
+#[tokio::test]
 async fn daily_retries_only_explicit_truncation_within_authorized_limits() {
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dir = tempfile::tempdir().unwrap();

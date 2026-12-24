@@ -34,6 +34,8 @@ async fn receive_checked(
     let mut reader = BufReader::new(socket);
     let mut length = 0;
     let mut authorized = false;
+    let mut messages = false;
+    let mut version = false;
     loop {
         let mut line = String::new();
         assert!(reader.read_line(&mut line).await.unwrap() > 0);
@@ -43,13 +45,22 @@ async fn receive_checked(
         if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
             length = n.trim().parse().unwrap();
         }
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("authorization")
-        {
-            assert!(!authorized && Some(value.trim()) == expected);
-            authorized = true;
+        if line.starts_with("POST /v1/messages ") {
+            messages = true;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("authorization") || name.eq_ignore_ascii_case("x-api-key")
+            {
+                assert_eq!(name.eq_ignore_ascii_case("x-api-key"), messages);
+                assert!(!authorized && Some(value.trim()) == expected);
+                authorized = true;
+            } else if name.eq_ignore_ascii_case("anthropic-version") {
+                assert_eq!(value.trim(), "2023-06-01");
+                version = true;
+            }
         }
     }
+    assert_eq!(version, messages);
     assert_eq!(authorized, expected.is_some());
     let mut bytes = vec![0; length];
     reader.read_exact(&mut bytes).await.unwrap();
@@ -104,6 +115,75 @@ async fn bearer_is_explicit_and_never_part_of_the_payload() {
         server
     );
     assert_eq!(result, Err(ModelError::Unauthorized));
+}
+
+#[tokio::test]
+async fn messages_routes_auth_history_tools_and_truncation() {
+    use spore::llm::{Exchange, Turn};
+    use spore::tool::{ToolResult, Tools};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut model = OpenAi::new(
+        &format!("http://{}/v1/messages", listener.local_addr().unwrap()),
+        "test",
+    )
+    .unwrap()
+    .with_api_key("fixture-secret")
+    .unwrap();
+    model.set_output_limit(8192);
+    let tools = FixtureTools::default();
+    let request = Request {
+        goal: "计算",
+        dialogue: &[("介绍", "你好")],
+        system: Some("简洁"),
+        tools: tools.definitions(),
+        ..Default::default()
+    };
+    let server = async |reply: Value| {
+        let (socket, body, _) = receive_checked(&listener, Some("fixture-secret")).await;
+        assert_eq!(body["max_tokens"], 8192);
+        assert_eq!(body["system"], "简洁");
+        assert!(!body.to_string().contains("fixture-secret"));
+        assert_eq!(body["tools"][0]["name"], "fixture_sum");
+        assert!(body["tools"][0]["input_schema"].is_object());
+        assert_eq!(
+            body["messages"][1],
+            json!({"role":"assistant","content":"你好"})
+        );
+        send(socket, 200, &reply).await;
+        body
+    };
+    let tool = json!({"type":"tool_use","id":"call1","name":"fixture_sum","input":{"a":17,"b":25}});
+    let reply = json!({"type":"message","role":"assistant","stop_reason":"tool_use","content":[{"type":"thinking","thinking":"private"},tool]});
+    let (result, _) = tokio::join!(model.respond(request), server(reply.clone()));
+    let Turn::ToolCalls { mut calls, .. } = result.unwrap() else {
+        panic!()
+    };
+    let previous = [Exchange {
+        call: calls.remove(0),
+        result: ToolResult {
+            call_id: "call1".into(),
+            outcome: Ok(json!(42)),
+        },
+    }];
+    let finished = json!({"type":"message","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"42"}],"usage":{"input_tokens":10,"output_tokens":2}});
+    let (result, body) = tokio::join!(
+        model.respond(Request {
+            previous: &previous,
+            ..request
+        }),
+        server(finished)
+    );
+    assert_eq!(body["messages"][3]["content"][0], tool);
+    assert_eq!(body["messages"][4]["content"][0]["tool_use_id"], "call1");
+    assert_eq!(body["messages"][4]["content"][0]["content"], "42");
+    assert!(!body.to_string().contains("private"));
+    assert_eq!(result, Ok(Turn::Final { text: "42".into() }));
+    assert_eq!(model.confirmed_usage(), (1, 12));
+    let mut partial = reply;
+    partial["stop_reason"] = json!("max_tokens");
+    let (result, _) = tokio::join!(model.respond(request), server(partial));
+    assert_eq!(result, Err(ModelError::Protocol));
+    assert!(model.output_truncated());
 }
 
 #[tokio::test]

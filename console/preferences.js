@@ -19,6 +19,13 @@ themeQuery.onchange=()=>applyTheme(recall('theme','auto'));
 applyTheme(recall('theme','auto'));
 
 const prefs=byId('settings'),editor=byId('editor'),form=byId('editForm');
+const protocols=[['chat/completions','Chat Completions'],['responses','Responses'],['messages','Messages (Anthropic)']];
+const protocolSuffix=/\/(chat\/completions|responses|messages)\/*$/;
+function endpointProtocol(value){
+  try{return new URL(value).pathname.match(protocolSuffix)?.[1];}catch{return null;}
+}
+const protocolFor=value=>endpointProtocol(value) || 'chat/completions';
+let testing=false;
 for(const b of prefs.querySelectorAll('[data-tab]'))b.onclick=()=>settings(b.dataset.tab);
 byId('openSettings').onclick=byId('railSettings').onclick=()=>settings();
 byId('railFolder').onclick=()=>settings('folders');
@@ -37,8 +44,13 @@ function settings(tab='models'){
     const details=append(row,'div','');
     append(details,'b',p.name+(p.id===snapshot.default?' · 默认':''));
     const status=!p.enabled?'已停用':p.ready?'已配置':'待填写 API Key';
-    append(details,'p',p.provider+' · '+status);details.title=p.endpoint;
-    rowButton(row,'测试',()=>testModel(p)).disabled=!p.enabled || !p.ready || !!active();
+    const protocol=protocols.find(([path])=>path===protocolFor(p.endpoint))[1];
+    append(details,'p',p.provider+' · '+protocol+' · '+status);details.title=p.endpoint;
+    const result=append(details,'p','');result.setAttribute('role','status');
+    const test=rowButton(row,'测试',()=>testModel(p,result));
+    test.title='仅发送一次测试请求，不带对话和文件，可能计费';
+    test.disabled=!p.enabled || !p.ready || !!active() || testing;
+    if(p.enabled && p.ready)test.dataset.testModel=p.id;
     rowButton(row,'编辑',()=>editModel(p));
   }
   if(!rows.children.length)append(rows,'p','还没有模型。添加后即可在输入框旁选择。');
@@ -52,12 +64,22 @@ function settings(tab='models'){
   if(!folders.children.length)append(folders,'p','添加独立的本地资料目录，可在项目中开启多段对话。');
   if(!prefs.open)prefs.showModal();
 }
-function testModel(p){
-  if(goal.value || attachments.length)return set('manageError','请先处理当前草稿和附件，再发起测试。');
-  prefs.close();
-  review('测试模型连接？',p.model+' · '+p.endpoint,'将新建普通会话，发送「请仅回复 OK」，不携带历史、工具或目录。','只允许一次请求，可能产生费用。','确认测试',{
-    ticket:snapshot.ticket,profile:p.id,files:false,confirmed:true,goal:'请仅回复 OK',settings:{calls:1,output:Math.min(16,p.output),tools:[]}
-  });
+async function testModel(p,result){
+  if(testing || busy || active())return;
+  const current=snapshot.models.find(m=>m.id===p.id);
+  if(!current?.ready || !current.enabled || current.endpoint!==p.endpoint || current.model!==p.model)return settings();
+  testing=true;
+  for(const button of prefs.querySelectorAll('[data-test-model]'))button.disabled=true;
+  result.dataset.phase='running';result.textContent='测试中…';
+  try{
+    await post('models/test',{ticket:snapshot.test_ticket,profile:p.id});
+    result.dataset.phase='done';result.textContent='测试成功';
+  }catch(e){
+    result.dataset.phase='failed';result.textContent='测试失败：'+(e instanceof TypeError?'未收到本机服务回执':e.message);
+  }finally{
+    await refresh();testing=false;
+    for(const button of prefs.querySelectorAll('[data-test-model]'))button.disabled=!!active();
+  }
 }
 function field(label,key,value,type='text',wide=false,parent=byId('editFields')){
   const box=append(parent,'label','');if(wide)box.className='wide';
@@ -106,9 +128,10 @@ function openEditor(change){
 function editModel(p){
   beginEdit(p?'编辑模型':'添加模型','获取列表仅向所填服务发送 API Key，不发送对话。密钥仅保留在本机服务内存中，重启后需重新填写。',p && {kind:'remove_model',id:p.id});
   const endpoint=field('API 地址','endpoint',p?.endpoint || '','url',true);
-  endpoint.placeholder='OpenAI 兼容服务的基础地址或完整接口地址';endpoint.maxLength=1024;
+  endpoint.placeholder='服务的基础地址或完整接口地址';endpoint.maxLength=1024;
   const key=field('API Key','api_key','','password',true);
   key.autocomplete='new-password';key.maxLength=4096;key.required=false;
+  const protocol=field('API 协议','protocol',protocolFor(endpoint.value),protocols,true);
   const model=field('模型 ID','model',p?.model || '','text',true);
   model.placeholder='填写服务商提供的模型 ID';model.maxLength=192;
   const choices=field('选择对话模型','available','',[],true);
@@ -118,14 +141,14 @@ function editModel(p){
   const advanced=append(byId('editFields'),'details','');advanced.className='wide';
   append(advanced,'summary','高级设置');
   const fields=append(advanced,'div','');fields.className='fields';
-  const protocolFor=value=>/\/responses\/?$/.test(value)?'responses':'chat/completions';
-  const protocol=field('API 协议','protocol',protocolFor(endpoint.value),[['chat/completions','Chat Completions'],['responses','Responses']],true,fields);
   const name=field('显示名称','name',p && p.name!==p.model?p.name:'','text',false,fields);
   name.required=false;name.placeholder='默认使用模型 ID';
   const provider=field('服务商','provider',p?.provider || '','text',false,fields);
   provider.required=false;provider.placeholder='默认使用服务域名';
   const calls=field('请求上限','calls',p?.calls ?? 8,'number',false,fields);calls.min=1;calls.max=24;
-  const output=field('输出 Token 上限','output',p?.output ?? 1024,'number',false,fields);output.min=1;output.max=2048;
+  const output=field('输出 Token 上限','output',p?.output ?? 8192,'number',false,fields);
+  output.min=1;output.max=snapshot.max_output;
+  append(output.parentElement,'small','默认 8192，最多 '+output.max);
   const enabled=field('启用模型','enabled',p?.enabled ?? true,'checkbox',false,fields);
   const preferred=field('设为默认模型','preferred',p?p.id===snapshot.default:!snapshot.models.some(m=>m.enabled && m.ready && m.id===snapshot.default),'checkbox',false,fields);
   const clear=p?.has_key && field('清除本次填写的密钥','clearKey',false,'checkbox',true,fields);
@@ -148,12 +171,17 @@ function editModel(p){
   }
   endpoint.oninput=()=>{
     key.value='';
-    protocol.value=protocolFor(endpoint.value.trim());
+    const path=endpointProtocol(endpoint.value);if(path)protocol.value=path;
     if(p && provider.value===p.provider)provider.value='';
     invalidate();
   };
   protocol.onchange=()=>{
-    endpoint.value=endpoint.value.replace(/\/(responses|chat\/completions)\/?$/,'/'+protocol.value);
+    if(endpointProtocol(endpoint.value)){
+      const url=new URL(endpoint.value);
+      url.pathname=url.pathname.replace(protocolSuffix,'/'+protocol.value);
+      endpoint.value=url.href;
+    }
+    if(mode==='list' && choices.value){model.value=choices.value;show('manual');}
     invalidate();
   };
   model.oninput=key.oninput=invalidate;
@@ -170,7 +198,7 @@ function editModel(p){
     let target=raw;
     if(raw!==p?.endpoint || protocol.value!==protocolFor(raw)){
       const path=url.pathname.replace(/\/+$/,'') || '/v1';
-      url.pathname=path.replace(/\/(responses|chat\/completions)$/,'')+'/'+protocol.value;
+      url.pathname=path.replace(protocolSuffix,'')+'/'+protocol.value;
       target=url.href;
     }
     const id=(mode==='list'?choices:model).value.trim();

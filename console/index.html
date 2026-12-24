@@ -82,6 +82,7 @@
             </div>
             <div id="menu" popover></div>
           </div>
+          <p id="sendInfo"></p>
           <p id="notice" role="status"></p>
           <p id="connection" role="alert"></p>
         </div>
@@ -106,7 +107,7 @@
     <div class="line"><h2 id="settingsTitle">设置</h2><button class="square" data-close="settings" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
     <div class="tabs"><button data-tab="models">模型管理</button><button data-tab="folders">项目管理</button><button data-tab="privacy">数据与隐私</button></div>
     <section id="models"><div class="line"><h3>模型服务</h3><button id="addModel"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加模型</button></div><div id="profiles"></div>
-      <p>添加模型时填写 API 地址和 API Key 即可。已有模型可直接编辑密钥。</p>
+      <p>测试只发送一条简短请求，可能计费。不新建会话，不发送聊天记录或文件。</p>
     </section>
     <section id="folders" hidden><div class="line"><h3>本机目录</h3><button id="addFolder"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加项目</button></div><div id="folderList"></div></section>
     <section id="privacy" hidden><h3>本机数据</h3><p>项目、模型配置和公开问答保存在本机 SQLite 中，最多 32 个会话，每个 32 轮。仅保留附件名，回答可能引用附件内容。移除项目后，旧会话只供回看。</p><p>最近搜索仅保存在当前浏览器。删除记录不会删除会话。</p><button id="forget">清空搜索记录</button><button id="clearChats" class="danger">删除全部对话</button></section>

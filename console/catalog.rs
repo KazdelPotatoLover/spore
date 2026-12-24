@@ -120,7 +120,7 @@ impl Catalog {
             || !label(&model.model)
             || !label(&model.provider)
             || !(1..=24).contains(&model.calls)
-            || !(1..=2048).contains(&model.output)
+            || !(1..=spore::live::WORKBENCH_MAX_OUTPUT).contains(&model.output)
         {
             return Err("请检查模型名称、服务商和调用上限");
         }

@@ -87,7 +87,9 @@ function controls(){
   byId('model').disabled=blocked || !!here;
   byId('openTools').disabled=blocked || !!here;
   goal.readOnly=busy;
-  set('modelLabel',profile()?.name || '选择模型');
+  const m=profile();
+  set('modelLabel',m?.name || '选择模型');
+  set('sendInfo',m?.ready && !m.local && !here?'发送至 '+new URL(m.endpoint).host+' · 可能计费':'');
   const deep=limits?.mode==='deep';
   byId('openTools').classList.toggle('deep',deep);
   byId('openTools').title=deep?'工具设置 · 深度任务':'工具设置 · 日常对话';
@@ -100,7 +102,7 @@ function grants(){
   const sources=snapshot.profiles.filter(b=>b.workspace===p?.path);
   const grant=(p && sources.length?sources:snapshot.profiles).find(b=>b.model===m?.model && b.endpoint===m?.endpoint);
   return {tools:(p?.tools || []).filter(t=>!sources.length || grant?.tools.includes(t)),
-    calls:Math.min(m?.calls || 1,grant?.calls || 24),output:Math.min(m?.output || 1,grant?.output || 2048),unavailable:sources.length && !grant};
+    calls:Math.min(m?.calls || 1,grant?.calls || 24),output:Math.min(m?.output || 1,grant?.output || snapshot.max_output),unavailable:sources.length && !grant};
 }
 function choose(id,prior){
   modelId=id;
@@ -110,12 +112,27 @@ function choose(id,prior){
     mode:'daily',read_kib:prior?.read_kib ?? 4};
   problem();controls();
 }
+// 旧版连接测试创建了普通会话。只识别该测试的固定首轮，不改写历史或用户手动收紧的其他会话。
+function legacyTest(chat){
+  const first=chat?.turns[0],s=first?.settings;
+  return first?.goal==='请仅回复 OK' && !chat.project && !first.attachments.length &&
+    s?.calls===1 && s.output<=16 && s.parallel==null && s.read_kib==null && s.tools?.length===0;
+}
 function startSelection(chat){
   if(chat)projectId=chat.project;
   if(projectId)expanded.add(projectId);
   const models=snapshot.models.filter(m=>m.enabled);
   const preferred= [project()?.model,snapshot.default].find(id=>models.some(m=>m.id===id));
-  choose(chat?.profile ?? models.find(m=>m.id===preferred && m.ready)?.id ?? models.find(m=>m.ready)?.id ?? 0,chat?.turns.at(-1)?.settings);
+  let prior=chat?.turns.at(-1)?.settings;
+  if(legacyTest(chat) && prior.calls===1 && prior.output===chat.turns[0].settings.output){
+    prior={...prior,calls:null,output:null};
+  }
+  choose(chat?.profile ?? models.find(m=>m.id===preferred && m.ready)?.id ?? models.find(m=>m.ready)?.id ?? 0,prior);
+}
+// 跟随模型额度时采用新上限；在工具面板主动收紧的额度仍然保留。
+function reselect(id,previous){
+  choose(id,{...limits,calls:limits.calls===previous.calls?null:limits.calls,
+    output:limits.output===previous.output?null:limits.output});
 }
 function rowButton(parent,label,handler,name){
   const b=append(parent,'button','');b.type='button';b.onclick=handler;
@@ -136,7 +153,7 @@ byId('model').onclick=()=>popup(byId('model'),add=>{
   if(rows.length)append(menu,'h3','选择模型');
   for(const m of rows){
     const b=add(m.name,()=>{
-      if(m.ready)choose(m.id,limits);
+      if(m.ready)reselect(m.id,grants());
       else{settings();editModel(m);}
     });
     b.title=m.model+' · '+m.endpoint;
@@ -268,7 +285,13 @@ function drawTurn(node, turn) {
   if (!turn.outcome) append(reply,'span',phases[turnStatus(turn)]+'…').className = 'wait';
   else if (turn.outcome.Err) {
     const error = turn.outcome.Err;
-    const message = error === 'Cancelled' ? '已停止。' : '本轮未完成：'+error;
+    let message = error === 'Cancelled' ? '已停止。' : '本轮未完成：'+error;
+    if(error.includes('MaxOutputTokens')){
+      const limit=turn.settings?.output;
+      message=legacyTest(listing.chat) && limit===listing.chat.turns[0].settings.output
+        ? '这轮沿用了旧连接测试的 '+limit+' Token 上限，回答被截断。请重新发送消息。'
+        : '回答达到输出 Token 上限，未能完整生成。请在「工具」或「模型管理 → 编辑 → 高级设置」调高上限，或让模型简短回答。';
+    }else if(error==='OutputLimit')message='回答超过本机长度限制，请让模型分段回答。';
     append(reply,'div',message+(turn.profile?' 已发出的请求仍可能计费。':'')).className='alert';
   } else {
     markdown(reply,turn.outcome.Ok); copyButton(bar,turn.outcome.Ok);
@@ -372,10 +395,10 @@ async function refresh(){
     if(next.revision!==data.revision)return refresh();
     if(reviewDraft && reviewDraft.ticket!==data.ticket){byId('review').close();problem('会话有更新，请重新确认。');}
     if(chatId && !next.chat){resetChat();return refresh();}
-    const updated=snapshot && snapshot.ticket!==data.ticket;
+    const previous=!init && snapshot.ticket!==data.ticket ? grants() : null;
     snapshot=data;listing=next;connectionLost=false;
     if(init)startSelection(next.chat);
-    else if(updated)choose(modelId || data.default,limits);
+    else if(previous)reselect(modelId || data.default,previous);
     if(changed)historyList();
     showMessages(changed);showMemory(data.memory);
     if(jumpTo){
@@ -411,6 +434,9 @@ byId('preview').onclick=()=>{
   const transfer=!!last && (last.endpoint!==p.endpoint || last.model!==p.model);
   const payload={goal:text,confirmed:true,ticket:snapshot.ticket,profile:p.id,files:!!projectId,chat:chatId || null,
     attachments:[...attachments],settings:{...limits,project:projectId,transfer}};
+  if(!transfer && !attachments.length && !limits.tools.length && limits.mode==='daily' && !limits.reviewers){
+    return execute(payload);
+  }
   const scope=[p.model+' · '+p.endpoint,project()?'只读目录：'+project().path:'不读取目录',
     limits.mode==='deep'?'深度任务 · 本轮自动接力，连续截断最多重试 2 次':'日常对话 · 不接力，连续截断最多重试 1 次',
     '工具：'+(limits.tools.join('、') || '无')+(limits.tools.includes('read_text')?' · 每页 '+limits.read_kib+' KiB':'')+' · 并发 '+limits.parallel+' · 复核 '+(limits.reviewers || '关闭'),

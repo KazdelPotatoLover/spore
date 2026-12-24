@@ -72,10 +72,12 @@ pub(super) async fn list_models(query: ModelQuery) -> Result<Vec<String>, &'stat
     const UNAVAILABLE: &str = "无法获取模型列表，请检查地址或手动填写模型 ID";
     let mut url = super::catalog::endpoint_url(&query.endpoint)?;
     super::catalog::validate_key(&query.api_key, &query.endpoint)?;
-    let prefix = url
-        .path()
+    let path = url.path().trim_end_matches('/');
+    let messages = path.ends_with("/messages");
+    let prefix = path
         .strip_suffix("/chat/completions")
-        .or_else(|| url.path().strip_suffix("/responses"))
+        .or_else(|| path.strip_suffix("/responses"))
+        .or_else(|| path.strip_suffix("/messages"))
         .ok_or(UNAVAILABLE)?;
     url.set_path(&format!("{prefix}/models"));
     let mut req = reqwest::Client::builder()
@@ -85,7 +87,15 @@ pub(super) async fn list_models(query: ModelQuery) -> Result<Vec<String>, &'stat
         .build()
         .map_err(|_| UNAVAILABLE)?
         .get(url);
-    if !query.api_key.is_empty() {
+    if messages {
+        req = req.header("anthropic-version", spore::llm::openai::MESSAGES_VERSION);
+        if !query.api_key.is_empty() {
+            let mut key =
+                reqwest::header::HeaderValue::from_str(&query.api_key).map_err(|_| UNAVAILABLE)?;
+            key.set_sensitive(true);
+            req = req.header("x-api-key", key);
+        }
+    } else if !query.api_key.is_empty() {
         req = req.bearer_auth(&query.api_key);
     }
     let mut response = req.send().await.map_err(|_| UNAVAILABLE)?;

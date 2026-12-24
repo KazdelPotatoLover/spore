@@ -5,13 +5,21 @@ use serde_json::{Value, json};
 use spore::{
     agent::{Agent, State, Task},
     kernel::runtime::Runtime,
-    live::WorkbenchMode,
+    live::{WORKBENCH_MAX_OUTPUT, WorkbenchMode},
+    llm::{Model, ModelError, Request, Turn as ModelTurn},
     tool::FixtureTools,
 };
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ModelTest {
+    ticket: String,
+    profile: std::num::NonZeroUsize,
+}
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +91,7 @@ pub struct Bench {
     store: Option<super::store::Store>,
     save_error: bool,
     ticket: String,
+    test_ticket: String,
     revision: usize,
     chats: Vec<Chat>,
     current: Option<Run>,
@@ -155,6 +164,7 @@ impl Bench {
             store: None,
             save_error: false,
             ticket: nonce(),
+            test_ticket: nonce(),
             revision: 0,
             chats: vec![],
             current: None,
@@ -292,7 +302,9 @@ impl Session {
                 && p.config.model() == m.model
                 && (!files || p.config.workspace() == path)
         });
-        let (calls, output) = boot.map(|p| p.config.limits()).unwrap_or((24, 2048));
+        let (calls, output) = boot
+            .map(|p| p.config.limits())
+            .unwrap_or((24, WORKBENCH_MAX_OUTPUT));
         let config = spore::live::Config::workbench(
             &m.endpoint,
             &m.model,
@@ -318,6 +330,38 @@ impl Session {
         }
         super::profile::Profile::connect(config, local)
     }
+
+    // 测试也可能计费。独立凭单防止重复派发，又不让已打开的聊天或编辑表单失效。
+    pub(super) async fn test_model(&self, test: ModelTest) -> Result<(), &'static str> {
+        let mut client = {
+            let mut bench = self.bench.lock().unwrap();
+            if bench.test_ticket != test.ticket || bench.current.is_some() {
+                return Err("任务运行中或设置已更新，请稍后重试");
+            }
+            let p = self.resolve_model(&bench, test.profile.get(), "", false)?;
+            let mut client = p.client.ok_or("请先填写 API Key")?;
+            client.set_output_limit(p.config.limits().1.min(512));
+            bench.test_ticket = nonce();
+            client
+        };
+        let request = Request {
+            goal: "请仅回复 OK",
+            ..Default::default()
+        };
+        match client.respond(request).await {
+            Ok(ModelTurn::Final { .. }) => Ok(()),
+            Err(ModelError::Unauthorized) => Err("请检查 API Key 和模型访问权限"),
+            Err(ModelError::RateLimited) => Err("请求过于频繁，请稍后再试"),
+            Err(ModelError::Transport | ModelError::Timeout | ModelError::Unavailable) => {
+                Err("无法连接模型服务，请检查地址或稍后再试")
+            }
+            Err(ModelError::Protocol) if client.output_truncated() => {
+                Err("测试回复达到输出上限，未收到完整回答")
+            }
+            _ => Err("请检查地址、协议和模型 ID"),
+        }
+    }
+
     pub fn chats(&self, selected: &str) -> Value {
         let bench = self.bench.lock().unwrap();
         let list:Vec<_>=bench.chats.iter().map(|c| {
@@ -356,6 +400,7 @@ impl Session {
                 next.edit(change, &db.root)?;
                 db.put("catalog", &next)?;
                 bench.catalog = next;
+                bench.test_ticket = nonce();
                 bench.revision += 1;
                 bench.ticket = nonce();
             }
@@ -672,7 +717,12 @@ impl Session {
                 value
             })
             .collect();
-        json!({"ticket":bench.ticket,"revision":bench.revision,"profiles":profiles,"models":models,"projects":bench.catalog.projects,"default":bench.catalog.default,"run":run,"save_error":bench.save_error})
+        json!({
+            "ticket":bench.ticket, "test_ticket":bench.test_ticket, "revision":bench.revision,
+            "profiles":profiles, "models":models, "max_output":WORKBENCH_MAX_OUTPUT,
+            "projects":bench.catalog.projects, "default":bench.catalog.default,
+            "run":run, "save_error":bench.save_error
+        })
     }
 }
 

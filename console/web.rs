@@ -20,6 +20,7 @@ enum Route {
     Submit(usize, &'static str),
     Folders(Vec<u8>),
     Models(Vec<u8>),
+    ModelTest(Vec<u8>),
     Search(Vec<u8>),
     Control(Vec<u8>),
     Run(Vec<u8>),
@@ -95,7 +96,7 @@ fn route(request: &httparse::Request<'_, '_>, session: &Session) -> Route {
             Some("POST"),
             Some(
                 path @ ("/api/run" | "/api/control" | "/api/search" | "/api/folders"
-                | "/api/models"),
+                | "/api/models" | "/api/models/test"),
             ),
             n @ 1..=65536,
         ) if authenticated && api && origin && json => Route::Submit(
@@ -104,6 +105,7 @@ fn route(request: &httparse::Request<'_, '_>, session: &Session) -> Route {
                 "/api/run" => "run",
                 "/api/folders" => "folders",
                 "/api/models" => "models",
+                "/api/models/test" => "model_test",
                 "/api/search" => "search",
                 _ => "control",
             },
@@ -139,6 +141,7 @@ async fn read_route(socket: &mut TcpStream, session: &Session) -> io::Result<Rou
                     "run" => Route::Run(body),
                     "folders" => Route::Folders(body),
                     "models" => Route::Models(body),
+                    "model_test" => Route::ModelTest(body),
                     "search" => Route::Search(body),
                     _ => Route::Control(body),
                 });
@@ -202,6 +205,13 @@ pub async fn handle(mut socket: TcpStream, session: &Session) -> io::Result<()> 
                 Err(message) => ("400 Bad Request", "text/plain", message),
             },
             Err(_) => ("400 Bad Request", "text/plain", "请检查模型地址和密钥字段"),
+        },
+        Route::ModelTest(body) => match serde_json::from_slice(&body) {
+            Ok(test) => match session.test_model(test).await {
+                Ok(()) => ("200 OK", "text/plain", "测试成功"),
+                Err(message) => ("409 Conflict", "text/plain", message),
+            },
+            Err(_) => ("400 Bad Request", "text/plain", "请选择要测试的模型"),
         },
         Route::Search(body) => {
             #[derive(serde::Deserialize)]
@@ -425,6 +435,107 @@ mod tests {
             r#"["chat-a","chat-b"]"#
         );
         assert_eq!(s.state(), before);
+    }
+
+    #[tokio::test]
+    async fn model_test_is_one_shot_and_never_opens_a_chat() {
+        use serde_json::{Value, json};
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let s = Session::new("127.0.0.1:7878".into());
+        let dir = tempfile::tempdir().unwrap();
+        s.bench
+            .lock()
+            .unwrap()
+            .restore(
+                crate::store::Store::open(&dir.path().join("db")).unwrap(),
+                &[],
+            )
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!(
+            "http://{}/v1/chat/completions",
+            listener.local_addr().unwrap()
+        );
+        s.control(
+            serde_json::from_value(
+                json!({"action":"manage", "ticket":s.state()["ticket"],"change":{
+                    "kind":"save_model", "preferred":true, "api_key":"fixture-only", "model":{
+                        "id":0,"name":"test","provider":"local","model":"test","endpoint":endpoint,
+                        "enabled":true,"calls":8,"output":8192
+                    }
+                }}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let before = s.chats("");
+        let request = |input: Value| {
+            format!(
+                "POST /api/models/test HTTP/1.1\r\nHost: {}\r\nCookie: {}\r\nX-Spore: 1\r\nOrigin: http://{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{input}",
+                s.host,
+                s.cookie,
+                s.host,
+                input.to_string().len()
+            )
+        };
+        let chat_ticket = s.state()["ticket"].clone();
+        let ticket = s.state()["test_ticket"].clone();
+        for invalid in [
+            json!({"ticket":ticket,"profile":0}),
+            json!({"ticket":ticket,"profile":1,"goal":"不能提供提示词"}),
+        ] {
+            assert!(get(&s, &request(invalid)).await.starts_with("HTTP/1.1 400"));
+        }
+        for status in [200, 401] {
+            let req = request(json!({"ticket":s.state()["test_ticket"],"profile":1}));
+            assert!(
+                get(&s, &req.replace("Origin:", "Other:"))
+                    .await
+                    .starts_with("HTTP/1.1 403")
+            );
+            let server = async {
+                let mut reader = BufReader::new(listener.accept().await.unwrap().0);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+                }
+                let headers = headers.to_ascii_lowercase();
+                assert!(headers.starts_with("post /v1/chat/completions "));
+                assert!(headers.contains("authorization: bearer fixture-only"));
+                let len = headers
+                    .lines()
+                    .find_map(|s| s.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                let mut bytes = vec![0; len];
+                reader.read_exact(&mut bytes).await.unwrap();
+                let data: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(
+                    data["messages"],
+                    json!([{"role":"user","content":"请仅回复 OK"}])
+                );
+                assert_eq!(data["max_tokens"], 512);
+                assert!(data.get("tools").is_none() && !data.to_string().contains("fixture-only"));
+                let body = json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"不应回显"}}]});
+                let reply = format!(
+                    "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.to_string().len()
+                );
+                reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
+            };
+            let (reply, ()) = timeout(LIMIT, async { tokio::join!(get(&s, &req), server) })
+                .await
+                .unwrap();
+            assert_eq!(reply.starts_with("HTTP/1.1 200"), status == 200);
+            assert!(!reply.contains("不应回显") && !reply.contains("fixture-only"));
+            assert!(get(&s, &req).await.starts_with("HTTP/1.1 409"));
+            assert_eq!(s.state()["ticket"], chat_ticket);
+            assert!(s.state()["run"].is_null());
+            assert_eq!(s.state()["models"][0]["output"], 8192);
+            assert_eq!(s.chats(""), before);
+        }
     }
 
     #[tokio::test]

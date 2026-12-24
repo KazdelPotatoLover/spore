@@ -102,7 +102,8 @@ textarea::placeholder,input::placeholder { color:var(--dim); opacity:.87 }
 #files:not(:empty) { padding:0 0 10px }
 #files button { max-width:100%; overflow-wrap:anywhere; text-align:left }
 #notice,#connection { font-size:12px; margin:10px 0 0; text-align:center; color:var(--negative) }
-#notice:empty,#connection:empty { display:none }
+#sendInfo { margin:8px 0 0; font-size:12px; text-align:center; overflow-wrap:anywhere }
+#sendInfo:empty,#notice:empty,#connection:empty,.item [role=status]:empty { display:none }
 .located { border-radius:14px; outline:3px solid var(--accent-bg); outline-offset:8px }
 .alert,#settingsError,[data-phase=failed],[data-stale] { color:var(--negative) }
 #shade,#shade:hover { position:fixed; inset:0; background:#15244347; z-index:2; border-radius:0; width:100%; transform:none }
@@ -178,6 +179,7 @@ dialog[open],#menu:popover-open { animation:enter .18s ease-out }
 .item { display:flex; align-items:center; gap:4px; padding:12px 0; border-top:1px solid var(--line) }
 .item>div { flex:1; min-width:0 }
 .item p { margin:3px 0; font-size:12px }
+.item [role=status] { background:none; font-weight:550 }
 .item button { font-size:13px; padding:0 9px }
 #editFields { margin:20px 0; gap:16px 12px }
 #editFields label,#editFields details { min-width:0 }

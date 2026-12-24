@@ -218,7 +218,7 @@ impl Agent<'_> {
                     State::Ready
                 }
                 Err(error) => State::Stopped(StopReason::Model(error)),
-                Ok(Turn::Final { ref text }) if text.len() > output_limit => {
+                Ok(Turn::Final { ref text }) if text.len() > self.answer_limit => {
                     State::Stopped(StopReason::OutputLimit)
                 }
                 Ok(Turn::Final { text }) => {

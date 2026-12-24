@@ -81,7 +81,7 @@ This command checks correctness and concurrency. To measure memory, follow the [
 > [!WARNING]
 > Live runs send the goal and tool results to the configured provider and may incur charges. Review [the endpoint and model](examples/live.toml) and [sample workspace](examples/live) first. Use a dedicated directory containing only files you can share.
 
-Spore supports OpenAI-compatible Responses and Chat Completions endpoints. The sample uses `deepseek-flash` with Responses. Set `SPORE_API_KEY` securely or enter the key without the `Bearer` prefix when prompted. The script hides your input. Keep secrets out of arguments, config files, and workspaces.
+Spore supports OpenAI-compatible Responses and Chat Completions endpoints and Anthropic-compatible Messages endpoints. The sample uses `deepseek-flash` with Responses. Set `SPORE_API_KEY` securely or enter the key without the `Bearer` prefix when prompted. The script hides your input. Keep secrets out of arguments, config files, and workspaces.
 
 ```sh
 cargo build --locked --release
@@ -113,7 +113,7 @@ target/release/spore run --config <FILE> --goal <GOAL> [--expect <ANSWER>]
 
 | TOML field | Behavior |
 | --- | --- |
-| `endpoint`, `model` | Use a trusted, complete HTTPS URL. Paths ending in `/responses` use streaming Responses; Spore acts only on the complete final response. Other paths use non-streaming Chat Completions. There is no automatic fallback. |
+| `endpoint`, `model` | Use a trusted, complete HTTPS URL. Paths ending in `/responses` use streaming Responses; Spore acts only on the complete final response. Paths ending in `/messages` use non-streaming Messages. Other paths use non-streaming Chat Completions. There is no automatic fallback. |
 | `workspace` | Relative paths resolve from the config file’s directory. Keep the directory stable during the run. Never use your home directory or the repository root. |
 | `tools` | Omit for `read_text` only. Use `[]` to disable tools or `["read_text", "find"]` for both. Unknown or duplicate names fail before a request is sent. |
 | `max_calls`, `max_output_tokens` | 1–24 requests including retries, 1–2,048 output tokens per request. Timeouts: 30 seconds per request and 120 seconds per task. |
@@ -167,8 +167,8 @@ bash examples/workbench.sh
 
 The [launcher](examples/workbench.sh) imports [examples/live.toml](examples/live.toml) by default and starts without a key prompt. Open the printed loopback address (normally [127.0.0.1:7878](http://127.0.0.1:7878/); a busy port triggers a new one). **Opening, previewing and refreshing never call the model.**
 
-- **新建会话**: Manage models under **设置 → 模型管理**, then choose one beside the send arrow. Ordinary chats have no directory access. Use **项目 +** to browse local folders (including Windows drives mounted in WSL) or enter a path manually. Open a dedicated, shareable folder, click **选择此文件夹**, then confirm read-only permissions and save. Browsing alone does not grant access or upload files. Removing a project leaves the files intact and makes its chats read-only. Press Enter to preview (8192 bytes maximum), Shift+Enter for a newline.
-- **确认发送**: Confirm before sending the prompt, recent conversation, attachments and tool results to a model. Charges may apply. Attach up to three nonempty UTF-8 text files (16 KiB combined) per turn. The files are not replayed, but responses may quote them. Live answers are unverified.
+- **新建会话**: Manage models under **设置 → 模型管理**, then choose one beside the send arrow. Ordinary chats have no directory access. Use **项目 +** to browse local folders (including Windows drives mounted in WSL) or enter a path manually. Open a dedicated, shareable folder, click **选择此文件夹**, then confirm read-only permissions and save. Browsing alone does not grant access or upload files. Removing a project leaves the files intact and makes its chats read-only.
+- **发送**: Press Enter or click the arrow to send ordinary text (8192 bytes maximum) and recent conversation directly to the selected model. Shift+Enter adds a newline. Charges may apply. Attachments, directory tools, deep tasks, reviewers and forwarding history to a different model or endpoint still require confirmation. Attach up to three nonempty UTF-8 text files (16 KiB combined) per turn. The files are not replayed, but responses may quote them. Live answers are unverified.
 - Follow-ups reuse recent successful question/answer pairs (24 KiB internal JSON budget), not raw tool transcripts. Changing models requires explicit confirmation before sharing history; changing projects requires a new chat. Use Ctrl+K to search projects and messages. The last 20 search terms and the theme preference are local to the browser origin. The theme initially follows the system. Use the moon or sun in the top right to switch modes.
 - **工具 / 运行详情**: Narrow tool access and request/output limits or set tool concurrency (1–4). Restrictions carry over. Optional reviewers default to off each turn. Each of 1–3 reviewers reserves one request and inherits no tools or conversation; at least three requests must remain for the parent. Inspect activity, usage receipts and memory. One chat turn runs at a time. Stopping cannot recall requests already sent.
 
@@ -177,11 +177,13 @@ Choose **工具 → 本轮运行模式** before sending. Both modes share the co
 | Mode | Behavior |
 | --- | --- |
 | 日常对话 (default) | At most one retry for consecutive truncations, no handoff. |
-| 深度任务 (this turn only) | Requires at least three parent requests after reserving reviewers. Stages reuse evidence and tool counts, prompt a change of approach when stuck and reserve the last request for answering without tools. The parent starts at up to 1,024 output tokens and can raise the limit on up to two consecutive retries, never above the confirmed ceiling. |
+| 深度任务 (this turn only) | Requires at least three parent requests after reserving reviewers. Stages reuse evidence and tool counts, prompt a change of approach when stuck and reserve the last request for answering without tools. The parent starts at half the output ceiling (at least 1,024 tokens where allowed) and can raise the limit on up to two consecutive retries, never above that ceiling. |
 
 Projects with read access can select a page size of 1, 2 or 4 KiB (default 4 KiB). **运行详情** shows handoff and truncation retry counts. Handoffs do not reset the stagnation guard or write files to the project. Stopped or interrupted turns do not restart automatically.
 
-Under **模型管理 → 添加模型**, enter the API address and key. **获取模型** sends the entered key to that service’s `/models` endpoint without chat or file data. Select a model and save, or enter the model ID manually. Base URLs default to Chat Completions; use a full Responses URL or select Responses under **高级设置**. You can also edit an existing entry to supply its key. Page-entered keys stay in server memory for that entry, endpoint and model, not in browser storage or SQLite. Re-enter them after a service restart. Only exact HTTPS endpoints approved at launch via `--config` or `--endpoint` can use `SPORE_API_KEY`. HTTP loopback never inherits the environment key. A confirmed model test sends a single message and may incur charges.
+Under **模型管理 → 添加模型**, enter the API address and key. Select Chat Completions (default), Responses or Messages (Anthropic) directly in the form, or paste a complete endpoint. **获取模型** sends the entered key to that service’s `/models` endpoint without chat or file data. Select a model and save, or enter the model ID manually. New entries default to 8,192 output tokens per request, adjustable up to 16,384 in **高级设置**. Existing settings and launch-time limits remain in force.
+
+**测试** sends one fixed message, shows the result in place and may incur charges. It never creates a chat, includes history or files, or invokes tools. Follow-ups in legacy test chats no longer inherit the probe budget. Page-entered keys stay in server memory for that entry, endpoint and model, not in browser storage or SQLite. Re-enter them after a service restart. Only exact HTTPS endpoints approved at launch via `--config` or `--endpoint` can use `SPORE_API_KEY`. HTTP loopback never inherits the environment key.
 
 Use only on a trusted single-user machine. Do not forward the port. Projects, non-secret model settings and up to 32 conversations of 32 turns each persist in local unencrypted SQLite at `~/.local/share/spore/workbench.sqlite3`. Set `SPORE_DATA_DIR` to choose another private directory (mode 700, one instance per directory). Closing a tab does not stop execution. Restarting restores history without resending messages. **设置 → 数据与隐私** can clear chats.
 

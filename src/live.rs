@@ -25,6 +25,10 @@ pub struct Report {
     pub unreported_calls: usize,
 }
 
+/// 工作台的本地上界，不放宽单题 TOML 或启动时授予的额度。
+#[cfg(feature = "console")]
+pub const WORKBENCH_MAX_OUTPUT: u64 = 16_384;
+
 /// 只允许工作台逐轮选择，不通过单题 TOML 改变命令行或比赛策略。
 #[cfg(feature = "console")]
 #[derive(Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -73,7 +77,7 @@ impl Config {
         output: u64,
     ) -> Result<Self, &'static str> {
         if !(1..=24).contains(&calls)
-            || !(1..=2048).contains(&output)
+            || !(1..=WORKBENCH_MAX_OUTPUT).contains(&output)
             || tools
                 .iter()
                 .any(|t| !matches!(t.as_str(), "find" | "read_text"))
@@ -230,11 +234,14 @@ impl Config {
             let mut tools = tools.project_privacy(true);
             tools.set_read_page_limit(workbench.read_bytes);
             model.cap_adaptation(self.max_output_tokens);
+            // 为 UTF-8 长回答预留字节空间，实际 Token 上限仍由请求字段指定。
+            agent.set_answer_limit(self.max_output_tokens as usize * 4);
             match workbench.mode {
                 WorkbenchMode::Daily => agent.set_truncation_retries(1),
                 WorkbenchMode::Deep => {
                     agent.set_truncation_retries(2);
-                    model.set_output_limit(self.max_output_tokens.min(1024));
+                    let initial = self.max_output_tokens.div_ceil(2).max(1024);
+                    model.set_output_limit(self.max_output_tokens.min(initial));
                     let wave_calls = main_calls.div_ceil(2).min(8);
                     agent.track_progress(std::num::NonZeroUsize::new(wave_calls));
                 }
