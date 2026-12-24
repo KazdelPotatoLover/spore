@@ -373,39 +373,12 @@ impl Choice {
                 let Some(raw_calls) = msg.tool_calls else {
                     return (None, None);
                 };
-                let mut calls = Vec::new();
-                for call in raw_calls {
-                    if call["type"] != "function" {
-                        return (None, None);
-                    }
-                    let fun = &call["function"];
-                    let Some(arg_str) = fun["arguments"].as_str() else {
-                        return (None, None);
-                    };
-                    let Ok(arguments) = serde_json::from_str::<Value>(arg_str) else {
-                        return (None, None);
-                    };
-                    if !arguments.is_object() {
-                        return (None, None);
-                    }
-                    let (Some(id), Some(name)) = (call["id"].as_str(), fun["name"].as_str()) else {
-                        return (None, None);
-                    };
-                    calls.push(ToolCall {
-                        id: id.to_owned(),
-                        name: name.to_owned(),
-                        arguments,
-                    });
-                }
-                (
-                    Some(Turn::ToolCalls {
-                        calls,
-                        text: msg.content,
-                    }),
-                    reasoning,
-                )
+                Self::parse_tool_calls(raw_calls, msg.content, reasoning)
             }
-            "stop" if msg.tool_calls.is_none() => {
+            "stop" => {
+                if let Some(raw_calls) = msg.tool_calls.filter(|c| !c.is_empty()) {
+                    return Self::parse_tool_calls(raw_calls, msg.content, reasoning);
+                }
                 let Some(text) = msg.content else {
                     return (None, None);
                 };
@@ -414,6 +387,44 @@ impl Choice {
             }
             _ => (None, None),
         }
+    }
+
+    fn parse_tool_calls(
+        raw_calls: Vec<Value>,
+        content: Option<String>,
+        reasoning: Option<String>,
+    ) -> (Option<Turn>, Option<String>) {
+        let mut calls = Vec::new();
+        for call in raw_calls {
+            if call["type"] != "function" {
+                return (None, None);
+            }
+            let fun = &call["function"];
+            let Some(arg_str) = fun["arguments"].as_str() else {
+                return (None, None);
+            };
+            let Ok(arguments) = serde_json::from_str::<Value>(arg_str) else {
+                return (None, None);
+            };
+            if !arguments.is_object() {
+                return (None, None);
+            }
+            let (Some(id), Some(name)) = (call["id"].as_str(), fun["name"].as_str()) else {
+                return (None, None);
+            };
+            calls.push(ToolCall {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                arguments,
+            });
+        }
+        (
+            Some(Turn::ToolCalls {
+                calls,
+                text: content,
+            }),
+            reasoning,
+        )
     }
 }
 
@@ -518,7 +529,7 @@ impl ChatStreamAcc {
         let reasoning = (!self.reasoning.trim().is_empty()).then_some(self.reasoning);
         let text = (!self.content.is_empty()).then_some(self.content);
         match self.finish_reason.as_deref() {
-            Some("tool_calls") => {
+            Some("tool_calls") | Some("stop") if !self.calls.is_empty() => {
                 let mut calls = Vec::with_capacity(self.calls.len());
                 for acc in self.calls.into_values() {
                     let Ok(arguments) = serde_json::from_str::<Value>(&acc.arguments) else {
