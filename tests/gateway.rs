@@ -183,6 +183,53 @@ async fn retry_only_the_model_request_not_the_previous_tool() {
     }
 }
 #[tokio::test(start_paused = true)]
+async fn retry_before_reserved_answer_keeps_backoff_and_does_not_replay_tools() {
+    use spore::config::Fixture;
+    struct Limited {
+        turns: Vec<Turn>,
+        calls: usize,
+    }
+    impl Model for Limited {
+        fn retry_after(&self) -> Option<Duration> {
+            Some(Duration::from_secs(2))
+        }
+        async fn respond(&mut self, req: Request<'_>) -> Result<Turn, ModelError> {
+            self.calls += 1;
+            match self.calls {
+                1 => Ok(self.turns[0].clone()),
+                2 => {
+                    assert!(!req.tools.is_empty());
+                    Err(ModelError::RateLimited)
+                }
+                3 => {
+                    assert!(req.tools.is_empty());
+                    assert!(req.feedback.unwrap().contains("最后一次"));
+                    assert_eq!(req.previous[0].result.call_id, "call-1");
+                    Ok(self.turns[1].clone())
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+    let f = Fixture::read(&include_bytes!("fixtures/sum_once.json")[..]).unwrap();
+    let mut agent = Agent::new(&f.task, 3, Instant::now() + Duration::from_secs(5));
+    agent.track_progress(std::num::NonZeroUsize::new(2));
+    let mut tools = FixtureTools::default();
+    let mut model = Limited {
+        turns: f.model_turns,
+        calls: 0,
+    };
+    let start = tokio::time::Instant::now();
+    agent
+        .run(&mut model, &mut tools, Instant::now, |s| s == "42")
+        .await;
+    assert_eq!(agent.state(), &State::Completed("42".into()));
+    assert_eq!(agent.model_calls(), 3);
+    assert_eq!(tools.executions(), 1);
+    assert!(start.elapsed() >= Duration::from_secs(2));
+}
+
+#[tokio::test(start_paused = true)]
 async fn rate_limit_wait_is_cancellable_and_consumes_no_permit() {
     struct Limited;
     impl Model for Limited {

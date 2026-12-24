@@ -10,6 +10,7 @@ use crate::tool::{ToolCall, ToolResult};
 mod context;
 pub mod delegation;
 mod executor;
+mod progress;
 
 #[derive(Debug, Deserialize)]
 pub struct Task {
@@ -52,6 +53,7 @@ pub struct Agent<'a> {
     input_limit: usize,
     output_limit: usize,
     max_truncation_retries: u8,
+    progress: Option<Box<progress::Progress>>,
     summarize: fn(&serde_json::Value) -> Option<String>,
     observer: Option<Arc<dyn Observer>>,
     repeats: u8,
@@ -72,6 +74,7 @@ impl<'a> Agent<'a> {
             input_limit: context::INPUT_BYTES,
             output_limit: context::OUTPUT_BYTES,
             max_truncation_retries: 0,
+            progress: None,
             summarize: |_| None,
             observer: None,
             repeats: 0,

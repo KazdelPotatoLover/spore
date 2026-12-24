@@ -84,14 +84,16 @@ impl<M: Model + Send> Model for Route<'_, M> {
     }
 }
 
-/// 只重发相同的模型请求，不回到工具派发。退避时不占执行、模型或服务组许可。
+/// 只重发相同的模型请求。若最后一次请求有专门用途，退避后返回 None，
+/// 让调用方重新装配这次请求，不重放上一轮工具，也不重置次数和截止时间。
 pub(crate) async fn request(
     model: &mut impl Model,
     input: Request<'_>,
     slots: &tokio::sync::Semaphore,
     calls: &mut usize,
     max_calls: usize,
-) -> Result<Turn, ModelError> {
+    reserve_last: bool,
+) -> Option<Result<Turn, ModelError>> {
     use std::time::{Duration, SystemTime};
     use tokio::time::{sleep, timeout};
     let mut attempt = 1;
@@ -114,7 +116,7 @@ pub(crate) async fn request(
                 Err(ModelError::RateLimited | ModelError::Unavailable | ModelError::Transport)
             )
         {
-            return result;
+            return Some(result);
         }
         let jitter = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -125,6 +127,9 @@ pub(crate) async fn request(
         #[cfg(feature = "console")]
         crate::kernel::monitor::phase("backoff");
         sleep(delay.max(model.retry_after().unwrap_or_default())).await;
+        if reserve_last && *calls + 1 == max_calls {
+            return None;
+        }
         #[cfg(feature = "console")]
         crate::kernel::monitor::phase("queued");
         attempt += 1;

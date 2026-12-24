@@ -24,6 +24,14 @@ pub struct ToolCall {
 }
 
 impl ToolCall {
+    /// 监控和接力摘要都不能直接记录模型提供的任意名称。
+    pub(crate) fn registered_name(&self, definitions: &[ToolSpec]) -> &'static str {
+        definitions
+            .iter()
+            .find(|def| def.name == self.name)
+            .map_or("未授权工具", |def| def.name)
+    }
+
     /// 搜索正文同样可能泄露文件内容。委派和最终派发都必须核对读取权限。
     pub(crate) fn permitted(&self, allows: impl Fn(&str) -> bool) -> bool {
         allows(&self.name)

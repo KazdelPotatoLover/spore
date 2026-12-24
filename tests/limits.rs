@@ -109,6 +109,53 @@ async fn changed_call_ids_do_not_hide_stagnation() {
     assert_eq!(agent.model_calls(), 4);
 }
 #[tokio::test]
+async fn truncation_and_handoff_do_not_reset_the_stagnation_guard() {
+    struct Interrupted {
+        repeated: Repeat,
+        truncated: bool,
+    }
+    impl Model for Interrupted {
+        fn output_truncated(&self) -> bool {
+            self.truncated
+        }
+        async fn respond(&mut self, req: Request<'_>) -> Result<Turn, ModelError> {
+            if self.repeated.0 == 2 && !self.truncated {
+                self.truncated = true;
+                return Err(ModelError::Protocol);
+            }
+            if self.truncated {
+                assert!(req.feedback.unwrap().contains("截断"));
+                assert_eq!(req.previous.len(), 1);
+                self.truncated = false;
+            }
+            self.repeated.respond(req).await
+        }
+    }
+    let task = task();
+    let mut agent = Agent::new(&task, 9, Instant::now() + Duration::from_secs(2));
+    agent.set_truncation_retries(1);
+    agent.track_progress(std::num::NonZeroUsize::new(3));
+    let mut model = Interrupted {
+        repeated: Repeat(0),
+        truncated: false,
+    };
+    agent
+        .run(
+            &mut model,
+            &mut FixtureTools::default(),
+            Instant::now,
+            |_| false,
+        )
+        .await;
+    assert_eq!(agent.state(), &State::Stopped(StopReason::NoProgress));
+    assert_eq!(agent.model_calls(), 5);
+    assert_eq!(
+        agent.progress_summary().unwrap(),
+        "工具统计=[fixture_sum:4]；输出截断1次"
+    );
+}
+
+#[tokio::test]
 async fn invalid_batch_is_rejected_before_any_tool_runs() {
     let task = task();
     let allowed = FixtureTools::default();

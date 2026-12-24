@@ -29,6 +29,8 @@ pub struct Snapshot {
     pub elapsed: u64,
     pub reported: usize,
     pub tokens: u64,
+    pub handoffs: usize,
+    pub truncation_retries: usize,
     pub tool_calls: usize,
     pub tools: VecDeque<ToolEvent>,
 }
@@ -110,6 +112,14 @@ impl Monitor {
 
 pub(crate) fn parent() -> Option<(usize, usize)> {
     CURRENT.try_with(|a| (a.id, a.question)).ok()
+}
+
+pub(crate) fn handoff() {
+    let _ = CURRENT.try_with(|a| a.monitor.0.lock().unwrap().handoffs += 1);
+}
+
+pub(crate) fn truncation_retry() {
+    let _ = CURRENT.try_with(|a| a.monitor.0.lock().unwrap().truncation_retries += 1);
 }
 
 pub(crate) fn usage(tokens: u64) {

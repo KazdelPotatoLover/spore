@@ -523,8 +523,11 @@ where
     if let Some(sys) = system_prompt {
         agent.set_system(sys);
     }
-    let digest = Arc::new(WaveDigestObserver::new(observer.clone()));
-    agent.set_observer(digest.clone());
+    // 赛程统一调度波次；内核只汇总本波进度，不占用额外请求。
+    agent.track_progress(None);
+    if let Some(observer) = observer {
+        agent.set_observer(observer);
+    }
 
     let running_record = TaskRecord {
         question_id: question.id.clone(),
@@ -575,14 +578,10 @@ where
         accepted_answer: snap.accepted_answer,
         stop_reason,
     };
-    if status != "completed" {
-        save_wave_digest(
-            &task_ws,
-            wave,
-            &final_record,
-            agent.model_calls(),
-            &digest.snapshot(),
-        );
+    if status != "completed"
+        && let Some(summary) = agent.progress_summary()
+    {
+        save_wave_digest(&task_ws, wave, &final_record, agent.model_calls(), &summary);
     }
     let db_state = if status == "completed" {
         "completed"
@@ -732,111 +731,16 @@ fn list_workspace_artifacts(workspace: &Path) -> Vec<String> {
     names
 }
 
-#[derive(Default, Clone)]
-struct WaveDigest {
-    tools: BTreeMap<String, (usize, usize)>,
-    truncations: usize,
-    exec_timeouts: usize,
-    path_denials: usize,
-}
-
-struct WaveDigestObserver {
-    inner: Option<Arc<dyn Observer>>,
-    digest: Mutex<WaveDigest>,
-}
-
-impl WaveDigestObserver {
-    fn new(inner: Option<Arc<dyn Observer>>) -> Self {
-        Self {
-            inner,
-            digest: Mutex::new(WaveDigest::default()),
-        }
-    }
-
-    fn snapshot(&self) -> WaveDigest {
-        self.digest.lock().map(|g| g.clone()).unwrap_or_default()
-    }
-}
-
-impl Observer for WaveDigestObserver {
-    fn record(&self, event: ObsEvent) {
-        if let Ok(mut d) = self.digest.lock() {
-            match &event {
-                ObsEvent::ModelDone {
-                    ok: false,
-                    error: Some(err),
-                    ..
-                } if err.contains("Protocol") => {
-                    d.truncations += 1;
-                }
-                ObsEvent::ToolDone {
-                    tool, ok, error, ..
-                } => {
-                    let entry = d.tools.entry(tool.clone()).or_default();
-                    if *ok {
-                        entry.0 += 1;
-                    } else {
-                        entry.1 += 1;
-                        if let Some(err) = error {
-                            if tool == "exec" && err.contains("Timeout") {
-                                d.exec_timeouts += 1;
-                            }
-                            if err.contains("Denied") {
-                                d.path_denials += 1;
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(inner) = &self.inner {
-            inner.record(event);
-        }
-    }
-}
-
 fn save_wave_digest(
     workspace: &Path,
     wave: usize,
     record: &TaskRecord,
     wave_calls: usize,
-    digest: &WaveDigest,
+    summary: &str,
 ) {
     let reason = record.stop_reason.as_deref().unwrap_or("Unknown");
-    let tools_summary = if digest.tools.is_empty() {
-        "无".to_owned()
-    } else {
-        digest
-            .tools
-            .iter()
-            .map(|(name, (ok, err))| {
-                if *err > 0 {
-                    format!("{name}:{ok}成功/{err}失败")
-                } else {
-                    format!("{name}:{ok}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let mut flags = Vec::new();
-    if digest.truncations > 0 {
-        flags.push(format!("输出截断{}次", digest.truncations));
-    }
-    if digest.exec_timeouts > 0 {
-        flags.push(format!("命令超时{}次", digest.exec_timeouts));
-    }
-    if digest.path_denials > 0 {
-        flags.push(format!("路径被拒{}次", digest.path_denials));
-    }
-    let flags_note = if flags.is_empty() {
-        String::new()
-    } else {
-        format!("；异常信号: {}", flags.join("，"))
-    };
     let line = format!(
-        "Wave {wave}: stop={reason}, calls={wave_calls}(累计{}), submits={}, 工具统计=[{tools_summary}]{flags_note}\n",
+        "Wave {wave}: stop={reason}, calls={wave_calls}(累计{}), submits={}, {summary}\n",
         record.model_calls, record.submissions
     );
     let path = workspace.join(".spore_handoff.txt");

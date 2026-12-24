@@ -103,6 +103,7 @@ impl Agent<'_> {
         budget: &Budget,
     ) {
         let mut scheduler = Scheduler::start(budget).await;
+        let reserve_last = self.progress.as_ref().is_some_and(|p| p.reserves_answer());
         let mut retry_limit = None;
         let mut truncation_retries = 0u8;
         while self.state == State::Ready {
@@ -115,14 +116,26 @@ impl Agent<'_> {
                 break;
             }
 
+            // 截断不是一次有效的工具回合。只修改本次发送视图，不覆盖判重依据和旧反馈。
+            let feedback = if truncation_retries > 0 {
+                let can_execute = tools.definitions().iter().any(|t| t.name == "exec");
+                Some(truncation_feedback(truncation_retries, can_execute))
+            } else {
+                self.latest.feedback
+            };
+            let handoff = self
+                .progress
+                .as_mut()
+                .and_then(|progress| progress.handoff(self.model_calls, self.max_rounds, feedback));
+            let final_only = handoff.as_ref().is_some_and(|h| h.final_only);
             let request = Request {
                 system: self.system.as_deref(),
                 dialogue: self.dialogue,
                 history: &[],
                 assistant: self.latest.assistant.as_deref(),
-                feedback: self.latest.feedback,
+                feedback: handoff.as_ref().map(|h| h.feedback.as_str()).or(feedback),
                 goal: &self.task.goal,
-                tools: tools.definitions(),
+                tools: if final_only { &[] } else { tools.definitions() },
                 previous: &self.latest.exchanges,
             };
             let mut view = Vec::new();
@@ -138,8 +151,12 @@ impl Agent<'_> {
             };
             self.state = State::WaitingForModel;
             #[cfg(feature = "console")]
+            if handoff.is_some() {
+                crate::kernel::monitor::handoff();
+            }
+            #[cfg(feature = "console")]
             crate::kernel::monitor::phase("queued");
-            let reply = scheduler
+            let Some(reply) = scheduler
                 .wait(
                     Phase::WaitingModel,
                     gateway::request(
@@ -148,9 +165,14 @@ impl Agent<'_> {
                         &budget.models,
                         &mut self.model_calls,
                         self.max_rounds,
+                        reserve_last,
                     ),
                 )
-                .await;
+                .await
+            else {
+                self.state = State::Ready;
+                continue;
+            };
             drop(view);
             if let Some(obs) = &self.observer {
                 let (ok, tool_calls, error) = match &reply {
@@ -168,6 +190,11 @@ impl Agent<'_> {
                 });
             }
             let retried = retry_limit.take().is_some();
+            let truncated =
+                matches!(reply, Err(crate::llm::ModelError::Protocol)) && model.output_truncated();
+            if truncated && let Some(progress) = &mut self.progress {
+                progress.truncations += 1;
+            }
             let mut assistant = None;
             let output_limit = self.output_limit;
             self.state = match reply {
@@ -177,16 +204,14 @@ impl Agent<'_> {
                 }
                 Err(crate::llm::ModelError::ContextLimit) => State::Stopped(StopReason::InputLimit),
                 Err(crate::llm::ModelError::Protocol)
-                    if model.output_truncated()
+                    if truncated
                         && truncation_retries < self.max_truncation_retries
                         && self.model_calls < self.max_rounds =>
                 {
                     truncation_retries += 1;
+                    #[cfg(feature = "console")]
+                    crate::kernel::monitor::truncation_retry();
                     let _ = model.bump_output_limit();
-                    self.record(Round {
-                        feedback: Some(truncation_feedback(truncation_retries)),
-                        ..Round::default()
-                    });
                     State::Ready
                 }
                 Err(error) => State::Stopped(StopReason::Model(error)),
@@ -216,6 +241,7 @@ impl Agent<'_> {
                         State::Stopped(StopReason::RejectedAnswer)
                     }
                 }
+                Ok(Turn::ToolCalls { .. }) if final_only => State::Stopped(StopReason::RoundLimit),
                 Ok(Turn::ToolCalls { calls, text }) => {
                     truncation_retries = 0;
                     let remaining =
@@ -273,6 +299,7 @@ impl Agent<'_> {
                     self.state = State::Stopped(StopReason::MismatchedResult);
                 } else {
                     self.latest.assistant = assistant;
+                    self.record_tools(tools.definitions());
                     if let Some(answer) = tools.completed_answer() {
                         self.state = State::Completed(answer);
                     }
@@ -282,7 +309,16 @@ impl Agent<'_> {
     }
 }
 
-fn truncation_feedback(retries: u8) -> &'static str {
+fn truncation_feedback(retries: u8, can_execute: bool) -> &'static str {
+    if !can_execute {
+        return match retries {
+            1 => {
+                "上次输出因长度上限被截断，未执行本次工具调用。请简明地重新回答，优先给出结论和必要依据。"
+            }
+            2 => "输出已连续两次被截断。请缩短到核心结论和最关键的证据，省略过程。",
+            _ => "输出多次被截断。请只给出最短的完整回答。",
+        };
+    }
     match retries {
         1 => {
             "上一次输出因达到长度上限被截断，未执行任何工具。请停止长篇心算或完整推导，用简短判断立刻调用一个工具（如编写小脚本验证假设或查看关键信息）。"

@@ -16,13 +16,7 @@ pub(crate) async fn batch(
             .await
             .expect("运行时持有工具池");
         #[cfg(feature = "console")]
-        let event = crate::kernel::monitor::tool_started(
-            tools
-                .definitions()
-                .iter()
-                .find(|def| def.name == call.name)
-                .map_or("未授权工具", |def| def.name),
-        );
+        let event = crate::kernel::monitor::tool_started(call.registered_name(tools.definitions()));
         let result = tools.invoke_permitted(call, permit).await;
         #[cfg(feature = "console")]
         if let Some(id) = event {
