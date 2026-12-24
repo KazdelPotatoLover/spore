@@ -50,6 +50,8 @@ pub struct ExecPolicy {
     pub max_capture_bytes: usize,
     /// 显式注入子进程的环境变量白名单，绝不继承宿主密钥。
     pub env_allowlist: Vec<(String, String)>,
+    /// 超时终止进程组后，是否返回已捕获的部分 stdout/stderr 预览（默认 false 保持 `Err(Timeout)`）。
+    pub return_partial_on_timeout: bool,
 }
 
 impl Default for ExecPolicy {
@@ -68,6 +70,7 @@ impl Default for ExecPolicy {
                 ("LANG".into(), "C.UTF-8".into()),
                 ("TERM".into(), "dumb".into()),
             ],
+            return_partial_on_timeout: false,
         }
     }
 }
@@ -155,32 +158,32 @@ impl ExecRunner {
         let stdout = child.stdout.take().expect("已配置 stdout 管道");
         let stderr = child.stderr.take().expect("已配置 stderr 管道");
         let root_owned = root.to_path_buf();
+        let partial_on_timeout = self.policy.return_partial_on_timeout;
 
         let (_guard, cancel) = oneshot::channel::<()>();
         tokio::spawn(async move {
-            let outcome = tokio::select! {
+            let out_task = tokio::spawn(capture(stdout, max_capture));
+            let err_task = tokio::spawn(capture(stderr, max_capture));
+            let wait_outcome = tokio::select! {
                 _ = cancel => Err(ToolError::ProcessFailed),
                 _ = sleep(limit) => Err(ToolError::Timeout),
-                done = async {
-                    tokio::try_join!(
-                        child.wait(),
-                        capture(stdout, max_capture),
-                        capture(stderr, max_capture),
-                    )
-                } => match done {
-                    Ok((status, out, err)) => Ok((status.code().unwrap_or(-1), out, err)),
-                    Err(_) => Err(ToolError::ProcessFailed),
-                }
+                status = child.wait() => status
+                    .map(|s| s.code().unwrap_or(-1))
+                    .map_err(|_| ToolError::ProcessFailed),
             };
             if test_kill_process_group(group).is_ok() {
                 let _ = kill_process_group(group, Signal::TERM);
                 sleep(Duration::from_millis(50)).await;
                 let _ = kill_process_group(group, Signal::KILL);
             }
-            let reaped = matches!(
-                timeout(Duration::from_secs(1), child.wait()).await,
-                Ok(Ok(_))
-            );
+            let reaped = if wait_outcome.is_ok() {
+                true
+            } else {
+                matches!(
+                    timeout(Duration::from_secs(1), child.wait()).await,
+                    Ok(Ok(_))
+                )
+            };
             // 等待内核完成对进程组内活跃后代进程的终止；容器无 reaper 时仅剩僵尸态不算活跃泄漏。
             let mut alive = process_group_alive(group);
             if reaped && alive {
@@ -193,12 +196,30 @@ impl ExecRunner {
                 }
             }
             if !reaped || alive {
+                out_task.abort();
+                err_task.abort();
                 if let Some(slot) = permit {
                     slot.forget();
                 }
                 return Err(ToolError::CleanupPending);
             }
-            let (exit_code, out, err) = outcome?;
+            let out = timeout(Duration::from_secs(1), out_task)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .and_then(Result::ok)
+                .unwrap_or_default();
+            let err = timeout(Duration::from_secs(1), err_task)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .and_then(Result::ok)
+                .unwrap_or_default();
+            let (exit_code, timed_out) = match wait_outcome {
+                Ok(code) => (Some(code), false),
+                Err(ToolError::Timeout) if partial_on_timeout => (None, true),
+                Err(e) => return Err(e),
+            };
             let elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
             let (out_preview, out_trunc, out_path) =
                 materialize(&root_owned, seq, "out", &out, preview_out);
@@ -207,6 +228,7 @@ impl ExecRunner {
             let saved = out_path.is_some() || err_path.is_some();
             let mut body = json!({
                 "exit_code": exit_code,
+                "timed_out": timed_out,
                 "stdout": out_preview,
                 "stderr": err_preview,
                 "truncated": out_trunc || err_trunc || out.overflowed || err.overflowed,
@@ -228,6 +250,7 @@ impl ExecRunner {
     }
 }
 
+#[derive(Default)]
 struct Captured {
     bytes: Vec<u8>,
     total: u64,

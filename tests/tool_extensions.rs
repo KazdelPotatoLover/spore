@@ -128,6 +128,37 @@ async fn write_text_and_exec_spillover_preserve_boundaries_and_artifacts() {
     assert_eq!(timed_out.outcome, Err(ToolError::Timeout));
     assert_eq!(permits.available_permits(), 1);
 
+    // 验证开启 return_partial_on_timeout 后，超时会返回已产生的 stdout/stderr 并附带 timed_out=true
+    let mut partial_reg = Registry::with_allowed_list(dir.path(), ["exec".into()]).unwrap();
+    partial_reg
+        .enable_exec(ExecPolicy {
+            return_partial_on_timeout: true,
+            ..ExecPolicy::default()
+        })
+        .unwrap();
+    let slot2 = permits.clone().acquire_owned().await.unwrap();
+    let partial = partial_reg
+        .invoke_permitted(
+            &ToolCall {
+                id: "e3b".into(),
+                name: "exec".into(),
+                arguments: json!({"command": "printf 'partial-progress\\n'; sleep 5", "timeout_sec": 1}),
+            },
+            slot2,
+        )
+        .await
+        .outcome
+        .unwrap();
+    assert_eq!(partial["timed_out"], true);
+    assert!(partial["exit_code"].is_null());
+    assert!(
+        partial["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("partial-progress")
+    );
+    assert_eq!(permits.available_permits(), 1);
+
     // 验证可配置 read_text 4 KiB 单页读取上限
     reg.set_read_page_limit(4096);
     fs::write(dir.path().join("big.txt"), "x".repeat(5000)).unwrap();
