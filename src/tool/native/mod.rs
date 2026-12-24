@@ -18,7 +18,7 @@ pub(super) fn read_spec(max_bytes: usize) -> ToolSpec {
     }
     ToolSpec::new(ToolDefinition {
         name: "read_text",
-        description: "读取任务目录内 UTF-8 文本。offset 为字节偏移，默认 0；单页上限由运行时配置（最大 4096 字节），截断时用 next_offset 续读。",
+        description: "读取任务目录内 UTF-8 文本（path 必须为工作区内的相对路径，禁止以 / 开头）。offset 为字节偏移，默认 0；单页上限由运行时配置（最大 4096 字节），截断时用 next_offset 续读。",
         parameters: json!({
             "type":"object","properties":{
                 "path":{"type":"string"},"offset":{"type":"integer","minimum":0},

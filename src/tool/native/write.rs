@@ -14,7 +14,7 @@ const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 pub(crate) static SPEC: LazyLock<ToolSpec> = LazyLock::new(|| {
     ToolSpec::new(ToolDefinition {
         name: "write_text",
-        description: "在任务工作目录内写入 UTF-8 文本文件（相对路径）。默认覆盖，设置 append=true 可分段追加；单次上限 64 KiB。",
+        description: "在任务工作目录内写入 UTF-8 文本文件（path 必须为工作区内的相对路径，禁止以 / 开头）。默认覆盖，设置 append=true 可分段追加；单次上限 64 KiB。",
         parameters: json!({
             "type": "object",
             "properties": {
