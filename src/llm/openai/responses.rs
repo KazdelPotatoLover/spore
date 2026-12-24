@@ -67,7 +67,7 @@ fn input<S: Serializer>(request: &Request<'_>, serializer: S) -> Result<S::Ok, S
     seq.serialize_element(
         &json!({"role":"user","content":[{"type":"input_text","text":request.goal}]}),
     )?;
-    for (text, exchanges, feedback) in rounds(request) {
+    for (text, _reasoning, exchanges, feedback) in rounds(request) {
         if let Some(content) = text {
             seq.serialize_element(&json!({"role":"assistant","content":content}))?;
         }

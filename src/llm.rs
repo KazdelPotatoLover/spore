@@ -31,6 +31,9 @@ pub struct Exchange {
 #[derive(Default, serde::Serialize)]
 pub struct Round {
     pub assistant: Option<Box<str>>,
+    /// 可选的推理链正文（用于支持思考模型在同一工具调用链路内的连贯上下文透传）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<Box<str>>,
     pub exchanges: Box<[Exchange]>,
     pub feedback: Option<&'static str>,
 }
@@ -46,6 +49,8 @@ pub struct Request<'a> {
     /// 最近一轮之前的历史，按时间升序。最近一轮单列，允许只压缩其发送视图。
     pub history: &'a [Round],
     pub assistant: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<&'a str>,
     pub feedback: Option<&'a str>,
     pub goal: &'a str,
     pub tools: &'a [ToolSpec],
@@ -71,6 +76,10 @@ pub trait Model {
     /// 当输出被长度上限截断且启用恢复时，尝试适度放宽单次输出上限。
     fn bump_output_limit(&mut self) -> bool {
         false
+    }
+    /// 取出最近一次响应附带的推理链正文（仅在思考模型返回时存在）。
+    fn take_reasoning(&mut self) -> Option<String> {
+        None
     }
     fn respond(
         &mut self,

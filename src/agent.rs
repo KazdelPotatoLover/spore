@@ -180,6 +180,7 @@ impl<'a> Agent<'a> {
             exchanges,
             feedback: repeated.then_some("重复调用没有新信息，请改变策略。"),
             assistant: None,
+            reasoning: None,
         });
         self.state = if self.repeats >= 4 {
             State::Stopped(StopReason::NoProgress)

@@ -133,6 +133,7 @@ impl Agent<'_> {
                 dialogue: self.dialogue,
                 history: &[],
                 assistant: self.latest.assistant.as_deref(),
+                reasoning: self.latest.reasoning.as_deref(),
                 feedback: handoff.as_ref().map(|h| h.feedback.as_str()).or(feedback),
                 goal: &self.task.goal,
                 tools: if final_only { &[] } else { tools.definitions() },
@@ -196,6 +197,7 @@ impl Agent<'_> {
                 progress.truncations += 1;
             }
             let mut assistant = None;
+            let mut reasoning = None;
             let output_limit = self.output_limit;
             self.state = match reply {
                 Err(crate::llm::ModelError::ContextLimit) if !retried => {
@@ -257,6 +259,7 @@ impl Agent<'_> {
                         State::Stopped(StopReason::InvalidBatch)
                     } else {
                         assistant = text.map(String::into_boxed_str);
+                        reasoning = model.take_reasoning().map(String::into_boxed_str);
                         State::WaitingForTool(calls)
                     }
                 }
@@ -299,7 +302,11 @@ impl Agent<'_> {
                     self.state = State::Stopped(StopReason::MismatchedResult);
                 } else {
                     self.latest.assistant = assistant;
+<<<<<<< HEAD
                     self.record_tools(tools.definitions());
+=======
+                    self.latest.reasoning = reasoning;
+>>>>>>> 90f9363 (feat(llm): 支持 Chat Completions 增量 SSE 流式与可选思维链透传)
                     if let Some(answer) = tools.completed_answer() {
                         self.state = State::Completed(answer);
                     }

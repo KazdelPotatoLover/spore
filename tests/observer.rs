@@ -191,3 +191,82 @@ async fn system_prompt_and_observer_work_for_chat_and_responses() {
     assert_eq!(agent3.state(), &State::Completed("done".into()));
     assert_eq!(agent3.model_calls(), 3);
 }
+
+#[tokio::test]
+async fn chat_streaming_parses_sse_and_preserves_reasoning_content() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let sse_srv = async {
+        // 第 1 轮：校验 stream=true + stream_options，流式返回 reasoning_content 与分片 tool_calls
+        let (mut sock1, body1) = read_http_json(&listener).await;
+        assert_eq!(body1["stream"], true);
+        assert_eq!(body1["stream_options"]["include_usage"], true);
+        let sse1 = concat!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"先检查\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"工作区\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"ping\",\"arguments\":\"{\\\"x\\\":\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"1}\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":15}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        sock1.write_all(sse1.as_bytes()).await.unwrap();
+
+        // 第 2 轮：校验请求体中 assistant 消息完整透传 reasoning_content，随后流式返回终答
+        let (mut sock2, body2) = read_http_json(&listener).await;
+        let msgs = body2["messages"].as_array().unwrap();
+        let assistant_msg = msgs
+            .iter()
+            .find(|m| m["role"] == "assistant")
+            .expect("should contain assistant tool-call message");
+        assert_eq!(assistant_msg["reasoning_content"], "先检查工作区");
+        assert_eq!(assistant_msg["tool_calls"][0]["id"], "call_1");
+        assert_eq!(assistant_msg["tool_calls"][0]["function"]["name"], "ping");
+        assert_eq!(
+            assistant_msg["tool_calls"][0]["function"]["arguments"],
+            "{\"x\":1}"
+        );
+        let sse2 = concat!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"确认完毕\",\"content\":\"o\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"k\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":40,\"completion_tokens\":5}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        sock2.write_all(sse2.as_bytes()).await.unwrap();
+    };
+
+    let mut model = OpenAi::new(&format!("http://{addr}/v1/chat/completions"), "m")
+        .unwrap()
+        .with_streaming(true)
+        .unwrap()
+        .with_reasoning_passthrough(true);
+    let mut tools = spore::tool::FixtureTools::default();
+    let task = Task {
+        id: "t-sse".into(),
+        goal: "流式工具调用后输出 ok".into(),
+    };
+    let observer = Arc::new(VecObserver::default());
+    let mut agent = Agent::new(&task, 4, Instant::now() + Duration::from_secs(5));
+    agent.set_observer(observer.clone());
+    tokio::join!(
+        agent.run(&mut model, &mut tools, Instant::now, |s| s == "ok"),
+        sse_srv
+    );
+    assert_eq!(agent.state(), &State::Completed("ok".into()));
+    assert_eq!(agent.model_calls(), 2);
+    let events = observer.snapshot();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::ModelDone {
+            billed_tokens: Some(35),
+            ..
+        }
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::ModelDone {
+            billed_tokens: Some(45),
+            ..
+        }
+    )));
+}
