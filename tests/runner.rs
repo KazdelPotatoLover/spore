@@ -170,7 +170,8 @@ impl Model for WaveCheckModel {
                 name: "submit_answer".into(),
                 arguments: json!({"answer": answer}),
             }],
-            text: None,
+            text: (self.question_id == "A" && self.wave_attempt == 1)
+                .then(|| "第一波已排除边界情况，下一步改用精确公式".into()),
         })
     }
 }
@@ -270,6 +271,8 @@ async fn multi_wave_retries_unsolved_with_handoff_and_queues_env_slots() {
     assert!(handoff.contains("notes.txt"));
     assert!(handoff.contains("工具统计"));
     assert!(handoff.contains("已确认输入规模与目标公式"));
+    assert!(handoff.contains("末期阶段要点"));
+    assert!(handoff.contains("第一波已排除边界情况"));
 
     // 验证 LeaseCoordinator 满槽平滑排队：第 2 个并发 open 等待第 1 个 close 后立即成功。
     struct EnvStubPlatform {

@@ -83,6 +83,10 @@ pub trait Tools: Sync {
     fn completed_answer(&self) -> Option<String> {
         None
     }
+    /// 可选的轮次后轻量提醒（例如长时间占用稀缺资源槽位），由外层按需注入反馈。
+    fn round_advisory(&mut self) -> Option<&'static str> {
+        None
+    }
     fn independent(&self, _call: &ToolCall) -> bool {
         false
     }

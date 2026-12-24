@@ -67,6 +67,12 @@ impl<A: Tools + Send, B: Tools + Send> Tools for Composite<A, B> {
             .or_else(|| self.second.completed_answer())
     }
 
+    fn round_advisory(&mut self) -> Option<&'static str> {
+        self.first
+            .round_advisory()
+            .or_else(|| self.second.round_advisory())
+    }
+
     fn independent(&self, call: &ToolCall) -> bool {
         if self.in_first(&call.name) {
             self.first.independent(call)

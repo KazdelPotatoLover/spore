@@ -375,6 +375,7 @@ pub struct CompetitionTools<P> {
     specs: Vec<ToolSpec>,
     state: Arc<Mutex<SubmissionState>>,
     observer: Option<Arc<dyn Observer>>,
+    env_held_rounds: usize,
 }
 
 impl<P: Platform> CompetitionTools<P> {
@@ -410,6 +411,7 @@ impl<P: Platform> CompetitionTools<P> {
             specs,
             state: Arc::new(Mutex::new(SubmissionState::default())),
             observer,
+            env_held_rounds: 0,
         }
     }
 
@@ -587,6 +589,29 @@ impl<P: Platform + 'static> Tools for CompetitionTools<P> {
 
     fn independent(&self, call: &ToolCall) -> bool {
         call.name == "env_status"
+    }
+
+    fn begin_round(&mut self, _task: &str, _round: usize) {
+        if self.allow_env && self.leases.get_active(&self.question_id).is_some() {
+            self.env_held_rounds = self.env_held_rounds.saturating_add(1);
+        } else {
+            self.env_held_rounds = 0;
+        }
+    }
+
+    fn round_advisory(&mut self) -> Option<&'static str> {
+        const LEASE_REMINDER_INTERVAL: usize = 15;
+        if self.allow_env
+            && self.env_held_rounds > 0
+            && self.env_held_rounds.is_multiple_of(LEASE_REMINDER_INTERVAL)
+            && self.leases.get_active(&self.question_id).is_some()
+        {
+            Some(
+                "环境租约提醒：当前题目已连续占用在线环境较多轮次。若你现在正处于离线代码阅读或本地推算阶段、暂不需要连接目标服务，请先调用 env_close 归还稀缺槽位，等需要实测时再重新 env_open。",
+            )
+        } else {
+            None
+        }
     }
 
     async fn invoke(&self, call: &ToolCall) -> ToolResult {

@@ -234,6 +234,7 @@ impl Agent<'_> {
                     if accepted {
                         State::Completed(text)
                     } else if self.model_calls < self.max_rounds {
+                        self.push_note(&text);
                         self.record(Round {
                             assistant: Some(text.into()),
                             feedback: Some("候选答案未通过验收，请重新检查。"),
@@ -241,6 +242,7 @@ impl Agent<'_> {
                         });
                         State::Ready
                     } else {
+                        self.push_note(&text);
                         State::Stopped(StopReason::RejectedAnswer)
                     }
                 }
@@ -302,19 +304,30 @@ impl Agent<'_> {
                 if !self.complete_batch(self.model_calls, results) {
                     self.state = State::Stopped(StopReason::MismatchedResult);
                 } else {
+                    if let Some(note) = assistant.as_deref() {
+                        self.push_note(note);
+                    }
                     self.latest.assistant = assistant;
                     self.latest.reasoning = reasoning;
                     self.record_tools(tools.definitions());
                     if let Some(answer) = tools.completed_answer() {
                         self.state = State::Completed(answer);
-                    } else if self.state == State::Ready
-                        && self.checkpoint_interval > 0
-                        && self.model_calls > 0
-                        && self.model_calls.is_multiple_of(self.checkpoint_interval)
-                        && self.latest.feedback.is_none()
-                    {
-                        self.clear_prior_reasoning();
-                        self.latest.feedback = Some(checkpoint_feedback());
+                    } else if self.state == State::Ready && self.latest.feedback.is_none() {
+                        if self.checkpoint_interval > 0
+                            && self.max_rounds >= 10
+                            && self.model_calls + 1 == self.max_rounds
+                        {
+                            self.clear_prior_reasoning();
+                            self.latest.feedback = Some(wrapup_feedback());
+                        } else if self.checkpoint_interval > 0
+                            && self.model_calls > 0
+                            && self.model_calls.is_multiple_of(self.checkpoint_interval)
+                        {
+                            self.clear_prior_reasoning();
+                            self.latest.feedback = Some(checkpoint_feedback());
+                        } else if let Some(advisory) = tools.round_advisory() {
+                            self.latest.feedback = Some(advisory);
+                        }
                     }
                 }
             }
@@ -324,6 +337,10 @@ impl Agent<'_> {
 
 fn checkpoint_feedback() -> &'static str {
     "阶段检查：当前任务已推进较多轮次仍未完成。请暂停对同一失败方案的微小修补，先用简短要点梳理已证实事实与已排除路径（可写入 PROGRESS.md），随后切换到新的分析切入点或更高效的验证方式；尽量在单轮内完成小脚本编写与执行以减少拆轮开销。"
+}
+
+fn wrapup_feedback() -> &'static str {
+    "已到达本波次轮次预算的最后一步：若当前尚无法直接提交最终答案，请优先用 write_text 将已证实事实、已排除的无效路径、关键中间结论与下一步最优先验证方向简洁写入 PROGRESS.md，以便后续波次直接接力，避免重复摸底。"
 }
 
 fn truncation_feedback(retries: u8, can_execute: bool) -> &'static str {

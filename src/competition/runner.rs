@@ -646,6 +646,7 @@ where
             agent.model_calls(),
             &summary,
             &snap.partial_answers,
+            agent.recent_notes(),
         );
     }
     let db_state = if status == "completed" {
@@ -884,6 +885,7 @@ fn save_wave_digest(
     wave_calls: usize,
     summary: &str,
     partial_answers: &[String],
+    recent_notes: &[Box<str>],
 ) {
     let reason = record.stop_reason.as_deref().unwrap_or("Unknown");
     let partial_note = if partial_answers.is_empty() {
@@ -892,10 +894,20 @@ fn save_wave_digest(
         let joined = partial_answers.join(" ; ");
         format!("；已有部分通过提交=[{}]", head_utf8(&joined, 240))
     };
-    let line = format!(
+    let mut line = format!(
         "Wave {wave}: stop={reason}, calls={wave_calls}(累计{}), submits={}, {summary}{partial_note}\n",
         record.model_calls, record.submissions
     );
+    if !recent_notes.is_empty() {
+        let compact: String = recent_notes
+            .iter()
+            .map(|n| n.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        if !compact.is_empty() {
+            line.push_str(&format!("  末期阶段要点: {}\n", head_utf8(&compact, 360)));
+        }
+    }
     let path = workspace.join(".spore_handoff.txt");
     let mut content = std::fs::read_to_string(&path).unwrap_or_default();
     content.push_str(&line);

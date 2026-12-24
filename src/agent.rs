@@ -62,6 +62,7 @@ pub struct Agent<'a> {
     model_calls: usize,
     max_rounds: usize,
     deadline: Instant,
+    recent_notes: Vec<Box<str>>,
 }
 
 impl<'a> Agent<'a> {
@@ -85,6 +86,7 @@ impl<'a> Agent<'a> {
             model_calls: 0,
             max_rounds,
             deadline,
+            recent_notes: Vec::new(),
         }
     }
 
@@ -145,6 +147,27 @@ impl<'a> Agent<'a> {
         &self.latest.exchanges
     }
 
+    /// 返回本会话最近保留的公开阶段性文字结论（最多 2 条），便于多波次任务自动交接。
+    pub fn recent_notes(&self) -> &[Box<str>] {
+        &self.recent_notes
+    }
+
+    pub(super) fn push_note(&mut self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let end = trimmed.floor_char_boundary(trimmed.len().min(320));
+        let snippet: Box<str> = trimmed[..end].into();
+        if self.recent_notes.last().is_some_and(|n| *n == snippet) {
+            return;
+        }
+        if self.recent_notes.len() >= 2 {
+            self.recent_notes.remove(0);
+        }
+        self.recent_notes.push(snippet);
+    }
+
     fn clear_prior_reasoning(&mut self) {
         for round in &mut self.history {
             round.reasoning = None;
@@ -153,7 +176,14 @@ impl<'a> Agent<'a> {
     }
 
     fn sweep_excess_reasoning(&mut self) {
-        const MAX_ACCUMULATED_REASONING_BYTES: usize = 64 * 1024;
+        const MAX_RETAINED_REASONING_ROUNDS: usize = 4;
+        const MAX_ACCUMULATED_REASONING_BYTES: usize = 32 * 1024;
+        if self.history.len() > MAX_RETAINED_REASONING_ROUNDS {
+            let trim_end = self.history.len() - MAX_RETAINED_REASONING_ROUNDS;
+            for round in &mut self.history[..trim_end] {
+                round.reasoning = None;
+            }
+        }
         if self.history.len() <= 2 {
             return;
         }
@@ -271,5 +301,26 @@ mod tests {
         assert!(!agent.complete_batch(2, result("same-id")));
         assert_eq!(agent.in_flight(), 0);
         assert_eq!(agent.state(), &State::Ready);
+    }
+
+    #[test]
+    fn reasoning_sliding_window_trims_rounds_older_than_four() {
+        let task = Task {
+            id: "win".into(),
+            goal: "长会话".into(),
+        };
+        let mut agent = Agent::new(&task, 20, Instant::now());
+        for i in 1..=7 {
+            agent.record(Round {
+                assistant: Some(format!("note-{i}").into()),
+                reasoning: Some(format!("think-{i}").into()),
+                ..Round::default()
+            });
+        }
+        // history 包含 1..=6 共 6 轮，仅最近 4 轮（索引 2..6）保留 reasoning
+        assert_eq!(agent.history.len(), 6);
+        assert!(agent.history[0].reasoning.is_none());
+        assert!(agent.history[1].reasoning.is_none());
+        assert!(agent.history[2..].iter().all(|r| r.reasoning.is_some()));
     }
 }
