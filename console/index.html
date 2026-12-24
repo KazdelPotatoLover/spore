@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/style.css">
   <script defer src="/app.js"></script>
   <script defer src="/chat.js"></script>
+  <script defer src="/folders.js"></script>
   <script defer src="/preferences.js"></script>
 </head>
 <body>
@@ -115,6 +116,29 @@
       <p id="editHelp"></p><p id="editError" class="alert" role="alert"></p>
       <div class="line"><button type="button" id="removeItem" class="danger">移除</button><button id="saveItem" class="primary">保存</button></div>
     </form>
+  </dialog>
+  <dialog id="folderPicker" aria-labelledby="folderTitle" aria-describedby="folderHelp">
+    <div class="line">
+      <h2 id="folderTitle">选择项目文件夹</h2>
+      <button class="square" data-close="folderPicker" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+    <p id="folderHelp">只浏览本机文件夹，不上传文件。选好后再确认只读权限。</p>
+    <div class="folderNav">
+      <button class="square" id="folderUp" aria-label="上一级" title="上一级（Alt + ↑）" disabled><svg class="icon" aria-hidden="true"><use href="#i-up"/></svg></button>
+      <nav id="folderTrail" aria-label="当前位置"></nav>
+    </div>
+    <div id="folderFilter" hidden>
+      <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+      <input type="search" id="folderQuery" placeholder="筛选当前目录下的文件夹" aria-label="筛选当前目录下的文件夹" autocomplete="off" maxlength="96">
+    </div>
+    <div id="folderRows" role="group" aria-label="文件夹列表" tabindex="-1"></div>
+    <p id="folderPath" dir="ltr"></p>
+    <p id="folderStatus" role="status"></p>
+    <div class="line">
+      <button id="manualPath">手动输入</button>
+      <button data-close="folderPicker">取消</button>
+      <button id="pickFolder" class="primary" disabled>选择此文件夹</button>
+    </div>
   </dialog>
   <dialog id="finder" aria-label="搜索对话">
     <div class="line searchBox"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="search" autofocus maxlength="96" placeholder="搜索对话、项目…" aria-label="关键词" autocomplete="off"><button class="square" data-close="finder" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>

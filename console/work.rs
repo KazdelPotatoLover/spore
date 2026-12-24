@@ -145,6 +145,10 @@ pub enum Control {
 }
 
 impl Bench {
+    pub(super) fn data_dir(&self) -> Option<std::path::PathBuf> {
+        self.store.as_ref().map(|s| s.root.clone())
+    }
+
     pub fn new() -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self {
             catalog: Catalog::default(),

@@ -178,6 +178,36 @@ dialog[open],#menu:popover-open { animation:enter .18s ease-out }
 .item button { font-size:13px; padding:0 9px }
 #editFields { margin:20px 0; gap:16px 12px }
 .wide { grid-column:1/-1 }
+.projectPath { display:flex; align-items:flex-end; gap:8px }
+.projectPath label { min-width:0; flex:1 }
+.projectPath button { flex:none; min-height:39px; border:1px solid var(--edge); color:var(--accent) }
+#folderPicker { width:min(94vw,604px) }
+#folderPicker[open] { display:flex; flex-direction:column }
+#folderPicker button { min-height:40px }
+.folderNav,#folderTrail,#folderFilter { display:flex; align-items:center; gap:4px }
+.folderNav { padding:0 6px; background:var(--rail); border-radius:10px; border:1px solid var(--line) }
+#folderTrail { overflow-x:auto; font-size:13px }
+#folderTrail button { padding:0 7px; min-width:0; flex:none; color:var(--dim) }
+#folderTrail button[aria-current] { color:var(--fg); font-weight:600 }
+#folderTrail span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:min(46vw,220px) }
+#folderTrail .icon,.folderEntry .icon:last-child { color:var(--dim); transform:rotate(-90deg); width:14px }
+#folderFilter { padding:0 10px; gap:8px; color:var(--dim); border-bottom:1px solid var(--line) }
+#folderQuery { flex:1; min-width:0; height:44px; background:transparent; border:0; color:var(--fg) }
+#folderRows { margin-top:8px; min-height:110px; height:clamp(180px,36dvh,322px); overflow:auto; overscroll-behavior:contain; padding:3px }
+#folderRows h3 { margin:12px 10px 4px; font-size:12px; color:var(--dim) }
+#folderRows p { text-align:center; margin:32px 0 }
+#folderPicker .folderEntry { width:100%; min-height:44px; gap:12px; padding:8px 10px; text-align:left; justify-content:flex-start }
+.folderEntry .icon:first-child { color:var(--accent); fill:var(--accent-bg) }
+.folderEntry span { flex:1; min-width:0; overflow-wrap:anywhere }
+.folderEntry small { display:block; font-size:12px; color:var(--dim) }
+#folderPicker :focus-visible { outline-offset:-2px }
+#folderPicker .folderMore { margin:4px auto; color:var(--accent) }
+#folderPath { padding-top:10px; border-top:1px solid var(--line); max-height:72px; overflow:auto; margin:8px 0 0; color:var(--fg); font-size:13px }
+#folderStatus { margin:6px 0 0 }
+#folderPath:empty,#folderStatus:empty { display:none }
+#manualPath { margin-right:auto; padding:0 4px; color:var(--accent) }
+#folderPicker>.line:last-child { margin-top:12px; gap:6px; flex-wrap:wrap }
+#folderPicker #pickFolder { padding:0 12px }
 .fields .check { display:flex; gap:6px; align-items:center; color:var(--fg) }
 .fields .check input { min-height:0; width:16px; height:16px; flex:none; margin:0; accent-color:var(--button) }
 #editForm button.primary { margin-left:auto }

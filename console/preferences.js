@@ -97,10 +97,11 @@ function editModel(p){
   const preferred=field('设为默认模型','preferred',p?p.id===snapshot.default:!snapshot.default,'checkbox');
   openEditor(()=>({kind:'save_model',preferred:preferred.checked,model:{id:p?.id || 0,name:name.value.trim(),provider:provider.value.trim(),model:model.value.trim(),endpoint:endpoint.value.trim(),calls:+calls.value,output:+output.value,enabled:enabled.checked}}));
 }
-function editProject(p){
+function editProject(p,selected){
   if(!snapshot)return;
+  if(!p && selected===undefined)return chooseFolder('',value=>editProject(null,value));
   beginEdit(p?'项目设置':'添加项目','直接关联目录，不复制文件。仅添加已获准外发的独立资料目录，不要选择主目录、仓库或存放凭证的目录。',p && {kind:'remove_project',id:p.id});
-  const path=field('本机目录 · Linux / WSL 绝对路径','path',p?.path || '','text',true);
+  const path=field('项目文件夹','path',p?.path ?? selected,'text',true);
   path.placeholder='输入或粘贴目录路径';path.readOnly=!!p;
   if(!p && snapshot.profiles.length){
     const list=append(byId('editFields'),'datalist','');list.id='authorized';path.setAttribute('list',list.id);
@@ -116,9 +117,23 @@ function editProject(p){
     value=value.replace(/^([a-z]):\//i,(_,d)=>'/mnt/'+d.toLowerCase()+'/').replace(/^\/\/(wsl\.localhost|wsl\$)\/[^/]+\//i,'/');
     return value.replace(/\/+$/,'');
   }
-  path.oninput=()=>{name.placeholder=normalize().split('/').pop() || '默认使用目录名';};
   const consent=field('授权按需只读，允许发送确认时将相关内容提供给所选模型','consent',false,'checkbox',true);consent.required=true;
+  if(!p){
+    const label=path.parentElement, row=document.createElement('div');
+    row.className='wide projectPath';label.replaceWith(row);row.append(label);
+    path.oninput=()=>{
+      path.title=path.value;
+      name.placeholder=normalize().split('/').pop() || '默认使用目录名';
+      consent.checked=false;set('editError','');
+    };
+    path.oninput();
+    rowButton(row,'浏览',()=>chooseFolder(normalize(),value=>{
+      if(value){path.value=value;path.oninput();}
+      else{path.focus();path.select();}
+    }),'folder').setAttribute('aria-haspopup','dialog');
+  }
   openEditor(()=>({kind:'save_project',id:p?.id || '',name:name.value.trim(),path:normalize(),authorized:consent.checked,model:+model.value,tools:[...(read.checked?['read_text']:[]),...(find.checked?['find']:[])]}));
+  if(!p)(selected?name:path).focus();
 }
 async function saveChange(change){
   if(busy)return;

@@ -382,8 +382,8 @@ async function refresh(){
   }catch(e){if(!signal.aborted){connectionLost=true;set('sampleTime','读数已过期');console.error(e.name);}}
   finally{if(!signal.aborted){controls();timer=setTimeout(refresh,active()?500:3000);}}
 }
-async function post(path,payload){
-  const res=await fetch('/api/'+path,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(payload),redirect:'error'});
+async function post(path,payload,signal){
+  const res=await fetch('/api/'+path,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(payload),redirect:'error',signal});
   const text=await res.text();if(!res.ok)throw new Error(text || '操作未完成');return text;
 }
 function review(title,message,scope,warning,label,payload){

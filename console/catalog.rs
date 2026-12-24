@@ -120,37 +120,69 @@ impl Catalog {
     }
 }
 
+/// 手动输入与目录选择器共用的可见范围。能浏览父目录不等于能授权整个父目录。
+pub(super) fn browse_root(path: &Path, db: &Path) -> Option<PathBuf> {
+    if !path.is_absolute()
+        || path.starts_with(db)
+        || path.iter().any(|p| p.to_string_lossy().starts_with('.'))
+    {
+        return None;
+    }
+    if let Some(home) = std::env::home_dir()
+        && home.parent().is_some()
+        && path.starts_with(&home)
+    {
+        return Some(home);
+    }
+    if path.starts_with("/tmp") {
+        return Some(PathBuf::from("/tmp"));
+    }
+    let mut parts = path.strip_prefix("/mnt").ok()?.iter();
+    let drive = parts.next()?.to_str()?;
+    if drive.len() != 1 || !drive.as_bytes()[0].is_ascii_alphabetic() {
+        return None;
+    }
+    for (index, name) in parts.enumerate() {
+        let name = name.to_string_lossy().to_ascii_lowercase();
+        if name == "appdata"
+            || (index == 0
+                && matches!(
+                    name.as_str(),
+                    "windows"
+                        | "programdata"
+                        | "program files"
+                        | "program files (x86)"
+                        | "system volume information"
+                        | "$recycle.bin"
+                ))
+        {
+            return None;
+        }
+    }
+    Some(Path::new("/mnt").join(drive))
+}
+
 pub fn directory(path: &Path, db: &Path) -> Result<PathBuf, &'static str> {
     let root = path
         .canonicalize()
         .map_err(|_| "目录不可访问，请指定本机服务可读取的绝对路径")?;
-    let parts = root.components().count();
-    let home = std::env::home_dir();
-    let user_dir = home
-        .as_ref()
-        .is_some_and(|h| root.starts_with(h) && h != &root);
-    let segments: Vec<_> = root
-        .iter()
-        .map(|s| s.to_string_lossy().to_ascii_lowercase())
-        .collect();
-    let win = root.starts_with("/mnt")
-        && parts >= 4
-        && segments[2].len() == 1
-        && segments[2].as_bytes()[0].is_ascii_alphabetic()
-        && !matches!(
-            segments[3].as_str(),
-            "windows" | "programdata" | "program files" | "program files (x86)"
-        )
-        && !(segments[3] == "users" && parts <= 5)
-        && !segments.iter().any(|s| s == "appdata");
+    let eligible = browse_root(&root, db).is_some_and(|base| {
+        let Ok(relative) = root.strip_prefix(&base) else {
+            return false;
+        };
+        let mut parts = relative.iter();
+        let Some(first) = parts.next() else {
+            return false;
+        };
+        // Windows 的 Users 与用户主目录只作导航，至少选到其下一级。
+        !(base.starts_with("/mnt") && first.eq_ignore_ascii_case("users") && parts.count() < 2)
+    });
     if !path.is_absolute()
         || !root.is_dir()
-        || !(user_dir || win || (root.starts_with("/tmp") && parts >= 3))
-        || root.starts_with(db)
+        || !eligible
         || db.starts_with(&root)
         || root.join(".git").exists()
         || root.join(".env").exists()
-        || root.iter().any(|p| p.to_string_lossy().starts_with('.'))
         || std::env::current_dir().is_ok_and(|cwd| cwd.starts_with(&root))
     {
         return Err(

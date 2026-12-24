@@ -13,13 +13,12 @@ enum Route {
     Page,
     Style,
     Logo(&'static str),
-    Script,
-    ChatScript,
-    Preferences,
+    Script(&'static str),
     Events,
     State,
     Chats(String),
     Submit(usize, &'static str),
+    Folders(Vec<u8>),
     Search(Vec<u8>),
     Control(Vec<u8>),
     Run(Vec<u8>),
@@ -82,9 +81,10 @@ fn route(request: &httparse::Request<'_, '_>, session: &Session) -> Route {
         (Some("GET"), Some("/spore-reversed.svg"), 0) => {
             Route::Logo(include_str!("../assets/logo/spore-reversed.svg"))
         }
-        (Some("GET"), Some("/app.js"), 0) => Route::Script,
-        (Some("GET"), Some("/chat.js"), 0) => Route::ChatScript,
-        (Some("GET"), Some("/preferences.js"), 0) => Route::Preferences,
+        (Some("GET"), Some("/app.js"), 0) => Route::Script(include_str!("app.js")),
+        (Some("GET"), Some("/chat.js"), 0) => Route::Script(include_str!("chat.js")),
+        (Some("GET"), Some("/folders.js"), 0) => Route::Script(include_str!("folders.js")),
+        (Some("GET"), Some("/preferences.js"), 0) => Route::Script(include_str!("preferences.js")),
         (Some("GET"), Some("/api/events"), 0) if authenticated => Route::Events,
         (Some("GET"), Some("/api/state"), 0) if authenticated && api => Route::State,
         (Some("GET"), Some(path), 0) if authenticated && api && path.starts_with("/api/chats/") => {
@@ -92,12 +92,13 @@ fn route(request: &httparse::Request<'_, '_>, session: &Session) -> Route {
         }
         (
             Some("POST"),
-            Some(path @ ("/api/run" | "/api/control" | "/api/search")),
+            Some(path @ ("/api/run" | "/api/control" | "/api/search" | "/api/folders")),
             n @ 1..=65536,
         ) if authenticated && api && origin && json => Route::Submit(
             n,
             match path {
                 "/api/run" => "run",
+                "/api/folders" => "folders",
                 "/api/search" => "search",
                 _ => "control",
             },
@@ -131,6 +132,7 @@ async fn read_route(socket: &mut TcpStream, session: &Session) -> io::Result<Rou
                 socket.read_exact(&mut body[used - start..]).await?;
                 return Ok(match control {
                     "run" => Route::Run(body),
+                    "folders" => Route::Folders(body),
                     "search" => Route::Search(body),
                     _ => Route::Control(body),
                 });
@@ -156,13 +158,29 @@ pub async fn handle(mut socket: TcpStream, session: &Session) -> io::Result<()> 
         }
         Route::Style => ("200 OK", "text/css", include_str!("style.css")),
         Route::Logo(svg) => ("200 OK", "image/svg+xml", svg),
-        Route::Script => ("200 OK", "text/javascript", include_str!("app.js")),
-        Route::ChatScript => ("200 OK", "text/javascript", include_str!("chat.js")),
-        Route::Preferences => ("200 OK", "text/javascript", include_str!("preferences.js")),
+        Route::Script(script) => ("200 OK", "text/javascript", script),
         Route::Events => return stream(socket, session).await,
         Route::Chats(id) => {
             state = session.chats(&id).to_string();
             ("200 OK", "application/json", state.as_str())
+        }
+        Route::Folders(body) => {
+            // 挂载盘可能较慢，目录 I/O 不占用工作台事件循环或会话锁。
+            let db = session.bench.lock().unwrap().data_dir();
+            let listing = tokio::task::spawn_blocking(move || {
+                let db = db.ok_or("本机资料库未打开")?;
+                let query = serde_json::from_slice(&body).map_err(|_| "目录请求无效")?;
+                super::folders::list(query, &db)
+            })
+            .await
+            .map_err(io::Error::other)?;
+            match listing {
+                Ok(page) => {
+                    state = serde_json::to_string(&page)?;
+                    ("200 OK", "application/json", state.as_str())
+                }
+                Err(message) => ("400 Bad Request", "text/plain", message),
+            }
         }
         Route::Search(body) => {
             #[derive(serde::Deserialize)]
@@ -333,6 +351,74 @@ mod tests {
         assert!(first.contains("text/event-stream"));
         assert!(first.ends_with("id: 1\ndata: {}\n\n"));
         assert_eq!(first, get(&s, &req).await);
+    }
+
+    #[tokio::test]
+    async fn folder_browsing_requires_same_origin_and_never_grants_access() {
+        use serde_json::{Value, json};
+        use std::fs;
+
+        let tmp = tempfile::Builder::new().prefix("spore").tempdir().unwrap();
+        let db = tmp.path().join("private-store");
+        let sub = tmp.path().join("项目 甲");
+        fs::create_dir_all(sub.join("下一层")).unwrap();
+        fs::create_dir(tmp.path().join(".hidden")).unwrap();
+        fs::write(tmp.path().join("不列出.txt"), "不读取").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&sub, tmp.path().join("link")).unwrap();
+        let s = Session::new("127.0.0.1:7878".into());
+        s.bench
+            .lock()
+            .unwrap()
+            .restore(crate::store::Store::open(&db).unwrap(), &[])
+            .unwrap();
+        let before = s.state();
+        let request = |data: Value| {
+            format!(
+                "POST /api/folders HTTP/1.1\r\nHost: {}\r\nCookie: {}\r\nX-Spore: 1\r\nOrigin: http://{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{data}",
+                s.host,
+                s.cookie,
+                s.host,
+                data.to_string().len()
+            )
+        };
+        let valid = request(json!({"path":tmp.path()}));
+        for invalid in [
+            valid.replace("Origin:", "Other:"),
+            valid.replace("Cookie:", "Other:"),
+            valid.replace("X-Spore: 1", "X-Spore: 0"),
+            valid.replace("Origin: http://", "Origin: https://"),
+            valid.replace("application/json", "text/plain"),
+            valid.replace("POST /api/folders", "GET /api/folders"),
+        ] {
+            assert!(get(&s, &invalid).await.starts_with("HTTP/1.1 403"));
+        }
+        let page = get(&s, &valid).await;
+        let (headers, body) = page.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("HTTP/1.1 200"));
+        assert!(headers.contains("Cache-Control: no-store"));
+        let data: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(data["folders"], json!(["项目 甲"]));
+        assert_eq!(data["selectable"], false); // 不能把包含资料库的父目录授权出去
+        let page = get(&s, &request(json!({"path":sub}))).await;
+        let data: Value = serde_json::from_str(page.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(data["folders"], json!(["下一层"]));
+        assert_eq!(data["selectable"], true);
+        for path in [
+            db,
+            tmp.path().join(".hidden"),
+            tmp.path().join("link"),
+            sub.join(".."),
+            tmp.path().join("不列出.txt"),
+            "/".into(),
+            "/etc".into(),
+            "relative".into(),
+        ] {
+            let response = get(&s, &request(json!({"path":path}))).await;
+            assert!(response.starts_with("HTTP/1.1 400"));
+            assert!(!response.contains("不读取"));
+        }
+        assert_eq!(s.state(), before);
     }
 
     #[tokio::test]

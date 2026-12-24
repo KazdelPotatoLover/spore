@@ -1,6 +1,7 @@
 //! 独立的本机工作台；不由 spore 二进制引用。
 mod catalog;
 mod drill;
+mod folders;
 mod metrics;
 mod profile;
 mod store;
