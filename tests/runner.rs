@@ -193,6 +193,11 @@ impl TaskAssembler for WaveAssembler {
             if n == 1 {
                 fs::write(ctx.workspace.join("notes.txt"), "prior-work")
                     .map_err(|e| e.to_string())?;
+                fs::write(
+                    ctx.workspace.join("PROGRESS.md"),
+                    "已确认输入规模与目标公式",
+                )
+                .map_err(|e| e.to_string())?;
             }
             n
         } else {
@@ -263,6 +268,8 @@ async fn multi_wave_retries_unsolved_with_handoff_and_queues_env_slots() {
     assert!(handoff.contains("第 2 轮接力续攻"));
     assert!(handoff.contains("RoundLimit"));
     assert!(handoff.contains("notes.txt"));
+    assert!(handoff.contains("工具统计"));
+    assert!(handoff.contains("已确认输入规模与目标公式"));
 
     // 验证 LeaseCoordinator 满槽平滑排队：第 2 个并发 open 等待第 1 个 close 后立即成功。
     struct EnvStubPlatform {

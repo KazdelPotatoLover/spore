@@ -482,6 +482,13 @@ where
         Err(reason) => return fail_record(&store, &config.run_id, &question, reason),
     };
     if let Some(prev) = prior.as_ref().filter(|_| wave > 1) {
+        if prev
+            .stop_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("Protocol"))
+        {
+            let _ = model.bump_output_limit();
+        }
         goal.push_str(&build_wave_handoff(wave, prev, &task_ws));
     }
 
@@ -516,9 +523,8 @@ where
     if let Some(sys) = system_prompt {
         agent.set_system(sys);
     }
-    if let Some(obs) = observer.clone() {
-        agent.set_observer(obs);
-    }
+    let digest = Arc::new(WaveDigestObserver::new(observer.clone()));
+    agent.set_observer(digest.clone());
 
     let running_record = TaskRecord {
         question_id: question.id.clone(),
@@ -569,6 +575,15 @@ where
         accepted_answer: snap.accepted_answer,
         stop_reason,
     };
+    if status != "completed" {
+        save_wave_digest(
+            &task_ws,
+            wave,
+            &final_record,
+            agent.model_calls(),
+            &digest.snapshot(),
+        );
+    }
     let db_state = if status == "completed" {
         "completed"
     } else {
@@ -717,6 +732,155 @@ fn list_workspace_artifacts(workspace: &Path) -> Vec<String> {
     names
 }
 
+#[derive(Default, Clone)]
+struct WaveDigest {
+    tools: BTreeMap<String, (usize, usize)>,
+    truncations: usize,
+    exec_timeouts: usize,
+    path_denials: usize,
+}
+
+struct WaveDigestObserver {
+    inner: Option<Arc<dyn Observer>>,
+    digest: Mutex<WaveDigest>,
+}
+
+impl WaveDigestObserver {
+    fn new(inner: Option<Arc<dyn Observer>>) -> Self {
+        Self {
+            inner,
+            digest: Mutex::new(WaveDigest::default()),
+        }
+    }
+
+    fn snapshot(&self) -> WaveDigest {
+        self.digest.lock().map(|g| g.clone()).unwrap_or_default()
+    }
+}
+
+impl Observer for WaveDigestObserver {
+    fn record(&self, event: ObsEvent) {
+        if let Ok(mut d) = self.digest.lock() {
+            match &event {
+                ObsEvent::ModelDone {
+                    ok: false,
+                    error: Some(err),
+                    ..
+                } if err.contains("Protocol") => {
+                    d.truncations += 1;
+                }
+                ObsEvent::ToolDone {
+                    tool, ok, error, ..
+                } => {
+                    let entry = d.tools.entry(tool.clone()).or_default();
+                    if *ok {
+                        entry.0 += 1;
+                    } else {
+                        entry.1 += 1;
+                        if let Some(err) = error {
+                            if tool == "exec" && err.contains("Timeout") {
+                                d.exec_timeouts += 1;
+                            }
+                            if err.contains("Denied") {
+                                d.path_denials += 1;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(inner) = &self.inner {
+            inner.record(event);
+        }
+    }
+}
+
+fn save_wave_digest(
+    workspace: &Path,
+    wave: usize,
+    record: &TaskRecord,
+    wave_calls: usize,
+    digest: &WaveDigest,
+) {
+    let reason = record.stop_reason.as_deref().unwrap_or("Unknown");
+    let tools_summary = if digest.tools.is_empty() {
+        "无".to_owned()
+    } else {
+        digest
+            .tools
+            .iter()
+            .map(|(name, (ok, err))| {
+                if *err > 0 {
+                    format!("{name}:{ok}成功/{err}失败")
+                } else {
+                    format!("{name}:{ok}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut flags = Vec::new();
+    if digest.truncations > 0 {
+        flags.push(format!("输出截断{}次", digest.truncations));
+    }
+    if digest.exec_timeouts > 0 {
+        flags.push(format!("命令超时{}次", digest.exec_timeouts));
+    }
+    if digest.path_denials > 0 {
+        flags.push(format!("路径被拒{}次", digest.path_denials));
+    }
+    let flags_note = if flags.is_empty() {
+        String::new()
+    } else {
+        format!("；异常信号: {}", flags.join("，"))
+    };
+    let line = format!(
+        "Wave {wave}: stop={reason}, calls={wave_calls}(累计{}), submits={}, 工具统计=[{tools_summary}]{flags_note}\n",
+        record.model_calls, record.submissions
+    );
+    let path = workspace.join(".spore_handoff.txt");
+    let mut content = std::fs::read_to_string(&path).unwrap_or_default();
+    content.push_str(&line);
+    let trimmed = tail_utf8(&content, 2400);
+    let _ = std::fs::write(path, trimmed);
+}
+
+fn tail_utf8(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut start = text.len() - max_bytes;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
+}
+
+fn head_utf8(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn read_progress_note(workspace: &Path) -> Option<(String, String)> {
+    for name in ["PROGRESS.md", "NOTES.md", "handoff.md"] {
+        let path = workspace.join(name);
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some((name.to_owned(), head_utf8(trimmed, 1400).to_owned()));
+            }
+        }
+    }
+    None
+}
+
 fn build_wave_handoff(wave: usize, prior: &TaskRecord, workspace: &Path) -> String {
     let reason = prior.stop_reason.as_deref().unwrap_or("Unknown");
     let artifacts = list_workspace_artifacts(workspace);
@@ -727,14 +891,32 @@ fn build_wave_handoff(wave: usize, prior: &TaskRecord, workspace: &Path) -> Stri
     };
     let mut note = format!(
         "\n\n[第 {wave} 轮接力续攻]\n\
-         - 上一轮未完成（停止原因: {reason}，已调用模型 {} 次，已提交 {} 次）。\n\
-         - 工作区已有自建文件: {artifact_note}。\n\
-         - 请先快速检查工作区已有脚本或笔记以复用进展；不要重复上一轮陷入停滞的旧路径，请换用更直接的分步脚本验证并尽早得出可验证结果。",
+         - 上一轮未完成（停止原因: {reason}，累计调用模型 {} 次，累计提交 {} 次）。\n\
+         - 工作区已有自建文件: {artifact_note}。",
         prior.model_calls, prior.submissions
     );
+    if let Ok(history) = std::fs::read_to_string(workspace.join(".spore_handoff.txt")) {
+        let trimmed = history.trim();
+        if !trimmed.is_empty() {
+            note.push_str("\n- 前序波次结构化记录:\n");
+            note.push_str(tail_utf8(trimmed, 1200));
+        }
+    }
+    if let Some((file, excerpt)) = read_progress_note(workspace) {
+        note.push_str(&format!("\n- 前序进度笔记 ({file}):\n{excerpt}"));
+    }
+    if wave >= 3 {
+        note.push_str(
+            "\n- 强制换思路要求：本题已历经前序多轮仍未突破，严禁继续沿用已证伪或反复超时的旧路径！请先用 1–2 轮诊断已有脚本的根本卡点，随后切换不同的求解方法、数学建模或更高效的实现方式（如必要时用 C/C++ 编译执行替代慢速解释脚本）。",
+        );
+    } else {
+        note.push_str(
+            "\n- 请先快速检查工作区已有脚本或笔记以复用已验证结论，不要重复上一轮陷入停滞的旧路径；若中途探索复杂，可随时将关键发现与排除路径写入 `PROGRESS.md` 供后续波次复用。",
+        );
+    }
     if reason.contains("Protocol") {
         note.push_str(
-            "\n- 上一轮曾因单轮输出过长被截断：本轮严禁在脑内做长篇纯文本推导，每轮请用极短思考立刻调用工具运行小脚本获取实际反馈。",
+            "\n- 上一轮因单轮输出过长被截断（本轮已自动提高单次输出上限）：仍请严禁长篇纯文本推导，先写 30 行以内的小脚本验证核心关系再逐步组装完整方案。",
         );
     }
     note
