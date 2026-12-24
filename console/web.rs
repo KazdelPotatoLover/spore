@@ -19,6 +19,7 @@ enum Route {
     Chats(String),
     Submit(usize, &'static str),
     Folders(Vec<u8>),
+    Models(Vec<u8>),
     Search(Vec<u8>),
     Control(Vec<u8>),
     Run(Vec<u8>),
@@ -92,13 +93,17 @@ fn route(request: &httparse::Request<'_, '_>, session: &Session) -> Route {
         }
         (
             Some("POST"),
-            Some(path @ ("/api/run" | "/api/control" | "/api/search" | "/api/folders")),
+            Some(
+                path @ ("/api/run" | "/api/control" | "/api/search" | "/api/folders"
+                | "/api/models"),
+            ),
             n @ 1..=65536,
         ) if authenticated && api && origin && json => Route::Submit(
             n,
             match path {
                 "/api/run" => "run",
                 "/api/folders" => "folders",
+                "/api/models" => "models",
                 "/api/search" => "search",
                 _ => "control",
             },
@@ -133,6 +138,7 @@ async fn read_route(socket: &mut TcpStream, session: &Session) -> io::Result<Rou
                 return Ok(match control {
                     "run" => Route::Run(body),
                     "folders" => Route::Folders(body),
+                    "models" => Route::Models(body),
                     "search" => Route::Search(body),
                     _ => Route::Control(body),
                 });
@@ -182,6 +188,21 @@ pub async fn handle(mut socket: TcpStream, session: &Session) -> io::Result<()> 
                 Err(message) => ("400 Bad Request", "text/plain", message),
             }
         }
+        Route::Models(body) => match serde_json::from_slice::<super::profile::ModelQuery>(&body) {
+            Ok(q) if !session.current_ticket(&q.ticket) => (
+                "409 Conflict",
+                "text/plain",
+                "设置已更新，请重新打开模型配置",
+            ),
+            Ok(q) => match super::profile::list_models(q).await {
+                Ok(ids) => {
+                    state = serde_json::to_string(&ids)?;
+                    ("200 OK", "application/json", state.as_str())
+                }
+                Err(message) => ("400 Bad Request", "text/plain", message),
+            },
+            Err(_) => ("400 Bad Request", "text/plain", "请检查模型地址和密钥字段"),
+        },
         Route::Search(body) => {
             #[derive(serde::Deserialize)]
             struct Search {
@@ -351,6 +372,59 @@ mod tests {
         assert!(first.contains("text/event-stream"));
         assert!(first.ends_with("id: 1\ndata: {}\n\n"));
         assert_eq!(first, get(&s, &req).await);
+    }
+
+    #[tokio::test]
+    async fn list_models_is_explicit_same_origin_and_only_returns_ids() {
+        let s = Session::new("127.0.0.1:7878".into());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let request = |ticket: serde_json::Value| {
+            let data = serde_json::json!({"ticket":ticket,"api_key":"test-only-token","endpoint":format!("http://{}/api/v1/responses",listener.local_addr().unwrap())}).to_string();
+            format!(
+                "POST /api/models HTTP/1.1\r\nHost: {}\r\nCookie: {}\r\nX-Spore: 1\r\nOrigin: http://{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{data}",
+                s.host,
+                s.cookie,
+                s.host,
+                data.len()
+            )
+        };
+        let before = s.state();
+        let valid = request(before["ticket"].clone());
+        assert!(
+            get(&s, &valid.replace("Origin:", "Other:"))
+                .await
+                .starts_with("HTTP/1.1 403")
+        );
+        assert!(
+            get(&s, &request("stale".into()))
+                .await
+                .starts_with("HTTP/1.1 409")
+        );
+        let server = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") && request.len() < 4096 {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with("GET /api/v1/models HTTP/1.1"));
+            assert!(
+                request
+                    .to_lowercase()
+                    .contains("authorization: bearer test-only-token")
+            );
+            let body = r#"{"data":[{"id":"chat-b","extra":"private"},{"id":"chat-a"},{"id":"chat-b"},{"id":"test-only-token"}]}"#;
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        };
+        let (response, _) = timeout(LIMIT, async { tokio::join!(get(&s, &valid), server) })
+            .await
+            .unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"));
+        assert_eq!(
+            response.split_once("\r\n\r\n").unwrap().1,
+            r#"["chat-a","chat-b"]"#
+        );
+        assert_eq!(s.state(), before);
     }
 
     #[tokio::test]

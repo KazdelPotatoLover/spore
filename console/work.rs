@@ -213,11 +213,22 @@ async fn offline(rt: &Runtime, goal: String, mut model: DrillModel) -> Result<St
 }
 
 impl Session {
+    pub(super) fn current_ticket(&self, ticket: &str) -> bool {
+        self.bench.lock().unwrap().ticket == ticket
+    }
+
     fn trusted_model(&self, endpoint: &str) -> bool {
         self.profiles
             .iter()
             .any(|p| p.config.endpoint() == endpoint)
             || self.trusted.iter().any(|url| url == endpoint)
+    }
+    fn local_model(&self, model: &super::catalog::Model) -> bool {
+        model.local_session
+            || self
+                .profiles
+                .iter()
+                .any(|p| p.local && p.config.endpoint() == model.endpoint)
     }
     fn resolve_model(
         &self,
@@ -236,8 +247,9 @@ impl Session {
             .iter()
             .find(|m| m.id == id && m.enabled)
             .ok_or("请选择已启用的模型")?;
-        if !self.trusted_model(&m.endpoint) {
-            return Err("此端点尚未在本机终端授权");
+        let local = self.local_model(m);
+        if m.client.is_none() && !local && !self.trusted_model(&m.endpoint) {
+            return Err("此模型尚未配置，请在模型管理中填写 API Key");
         }
         let mut path = db.root.clone();
         let mut tools = vec![];
@@ -289,10 +301,14 @@ impl Session {
             m.calls.min(calls),
             m.output.min(output),
         )?;
-        let local = self
-            .profiles
-            .iter()
-            .any(|p| p.local && p.config.endpoint() == m.endpoint);
+        // 页面客户端已经绑定完整地址与模型，不可拿来授权其他端点或扩大工具范围。
+        if let Some(client) = m.client.as_deref() {
+            return Ok(super::profile::Profile {
+                config: Arc::new(config),
+                client: Some(client.clone()),
+                local,
+            });
+        }
         if let Some(p) = boot {
             return Ok(super::profile::Profile {
                 config: Arc::new(config),
@@ -495,7 +511,7 @@ impl Session {
             let client = p
                 .client
                 .clone()
-                .ok_or("请在本地终端配置 SPORE_API_KEY 后重启工作台")?;
+                .ok_or("请在模型管理中填写该模型的 API Key")?;
             Either::Right(async move {
                 let pairs: Vec<_> = previous
                     .iter()
@@ -642,23 +658,94 @@ impl Session {
             .iter()
             .map(|m| {
                 let mut value = json!(m);
-                let trusted = self.trusted_model(&m.endpoint);
-                let local = self
-                    .profiles
-                    .iter()
-                    .any(|p| p.local && p.config.endpoint() == m.endpoint);
-                value["trusted"] = json!(trusted);
+                let local = self.local_model(m);
+                let terminal = self.trusted_model(&m.endpoint);
+                value["trusted"] = json!(terminal || local || m.client.is_some());
                 value["local"] = json!(local);
+                value["has_key"] = json!(m.client.is_some());
                 value["ready"] = json!(
-                    trusted
-                        && (local
-                            || std::env::var_os("SPORE_API_KEY").is_some_and(|s| !s.is_empty()))
+                    m.client.is_some()
+                        || local
+                        || (terminal
+                            && std::env::var_os("SPORE_API_KEY").is_some_and(|s| !s.is_empty()))
                 );
                 value
             })
             .collect();
         json!({"ticket":bench.ticket,"revision":bench.revision,"profiles":profiles,"models":models,"projects":bench.catalog.projects,"default":bench.catalog.default,"run":run,"save_error":bench.save_error})
     }
+}
+
+#[test]
+fn page_key_is_bound_to_one_model_and_never_persisted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let open = || {
+        let s = Session::new("127.0.0.1:7878".into());
+        s.bench
+            .lock()
+            .unwrap()
+            .restore(
+                super::store::Store::open(&tmp.path().join("db")).unwrap(),
+                &[],
+            )
+            .unwrap();
+        s
+    };
+    let s = open();
+    let original = "https://example.invalid/v1/responses";
+    let other = "https://example.invalid/v1/chat/completions";
+    let key = "fixture-only-test-value";
+    let save = |id, endpoint: &str, model: &str, api_key: Option<&str>| {
+        let input = json!({"action":"manage","ticket":s.state()["ticket"],"change":{
+            "kind":"save_model","preferred":true,"api_key":api_key,
+            "model":{"id":id,"name":"模型","provider":"示例","model":model,"endpoint":endpoint,"enabled":true,"calls":3,"output":64}
+        }});
+        s.control(serde_json::from_value(input).unwrap())
+    };
+    save(0, original, "first", Some(key)).unwrap();
+    let ready = |id| {
+        s.state()["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == id && m["ready"] == true)
+    };
+    assert!(ready(1));
+    assert!(!s.state().to_string().contains(key));
+    {
+        let b = s.bench.lock().unwrap();
+        assert!(!serde_json::to_string(&b.catalog).unwrap().contains(key));
+        assert!(s.resolve_model(&b, 1, "", false).unwrap().client.is_some());
+    }
+    assert!(save(1, original, "first", Some("bad key")).is_err());
+    save(1, original, "first", None).unwrap();
+    save(0, original, "second", None).unwrap();
+    assert!(ready(1) && !ready(2));
+    save(1, other, "first", None).unwrap();
+    assert!(!ready(1));
+    save(1, original, "first", Some(key)).unwrap();
+    save(1, original, "new-id", None).unwrap();
+    assert!(!ready(1));
+    save(1, original, "first", Some(key)).unwrap();
+    save(1, original, "first", Some("")).unwrap();
+    assert!(!ready(1));
+    save(1, original, "first", Some(key)).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let local = format!(
+        "http://{}/v1/chat/completions",
+        listener.local_addr().unwrap()
+    );
+    save(0, &local, "loopback", None).unwrap();
+    assert!(ready(3));
+    drop(s);
+    let restored = open();
+    assert!(
+        restored.state()["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["ready"] == false)
+    );
 }
 
 #[test]

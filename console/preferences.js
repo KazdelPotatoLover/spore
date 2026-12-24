@@ -1,14 +1,19 @@
 'use strict';
 
-// 仅界面偏好与搜索关键词留在浏览器。密钥始终由启动端处理。
+// 仅界面偏好与搜索关键词留在浏览器，不保存 API Key。
 const themeQuery=matchMedia('(prefers-color-scheme: dark)');
+const themeButton=byId('toggleTheme');
 function applyTheme(mode){
-  document.documentElement.dataset.mode=mode==='auto'?(themeQuery.matches?'dark':'light'):mode;
-  byId('bloom').src=document.documentElement.dataset.mode==='dark'?'/spore-reversed.svg':'/spore-logo.svg';
-  for(const button of document.querySelectorAll('[data-theme]'))button.setAttribute('aria-pressed',String(button.dataset.theme===mode));
+  const dark=mode==='dark' || (mode==='auto' && themeQuery.matches);
+  document.documentElement.dataset.mode=dark?'dark':'light';
+  byId('bloom').src=dark?'/spore-reversed.svg':'/spore-logo.svg';
+  themeButton.querySelector('use').setAttribute('href',dark?'#i-sun':'#i-moon');
+  themeButton.title=dark?'切换到白天模式':'切换到夜间模式';
+  themeButton.setAttribute('aria-label',themeButton.title);
 }
-for(const button of document.querySelectorAll('[data-theme]'))button.onclick=()=>{
-  remember('theme',button.dataset.theme);applyTheme(button.dataset.theme);
+themeButton.onclick=()=>{
+  const mode=document.documentElement.dataset.mode==='dark'?'light':'dark';
+  remember('theme',mode);applyTheme(mode);
 };
 themeQuery.onchange=()=>applyTheme(recall('theme','auto'));
 applyTheme(recall('theme','auto'));
@@ -31,7 +36,7 @@ function settings(tab='models'){
     const row=append(rows,'div','');row.className='item';
     const details=append(row,'div','');
     append(details,'b',p.name+(p.id===snapshot.default?' · 默认':''));
-    const status=!p.enabled?'已停用':!p.trusted?'待授权端点':!p.ready?'待配置凭证':'已配置';
+    const status=!p.enabled?'已停用':p.ready?'已配置':'待填写 API Key';
     append(details,'p',p.provider+' · '+status);details.title=p.endpoint;
     rowButton(row,'测试',()=>testModel(p)).disabled=!p.enabled || !p.ready || !!active();
     rowButton(row,'编辑',()=>editModel(p));
@@ -54,8 +59,8 @@ function testModel(p){
     ticket:snapshot.ticket,profile:p.id,files:false,confirmed:true,goal:'请仅回复 OK',settings:{calls:1,output:Math.min(16,p.output),tools:[]}
   });
 }
-function field(label,key,value,type='text',wide=false){
-  const box=append(byId('editFields'),'label','');if(wide)box.className='wide';
+function field(label,key,value,type='text',wide=false,parent=byId('editFields')){
+  const box=append(parent,'label','');if(wide)box.className='wide';
   const options=Array.isArray(type);
   const input=append(box,options?'select':'input','');input.name=key;
   if(options)for(const [v,title] of type)input.add(new Option(title,v));
@@ -69,6 +74,7 @@ function field(label,key,value,type='text',wide=false){
   return input;
 }
 function beginEdit(title,help,remove){
+  set('saveItem','保存');
   set('editorTitle',title);set('editHelp',help);set('editError','');byId('editFields').replaceChildren();
   byId('removeItem').hidden=!remove;
   byId('removeItem').onclick=()=>{
@@ -76,26 +82,134 @@ function beginEdit(title,help,remove){
     if(window.confirm(project?'移除项目后会话仅供回看，磁盘文件不会删除。确认移除？':'删除该模型配置？已有对话不会被删除。'))saveChange(remove);
   };
 }
-let editorTicket;
+let editorTicket,modelLookup;
+function cancelLookup(){
+  if(!modelLookup)return;
+  modelLookup.abort();modelLookup=null;
+  byId('saveItem').disabled=false;
+}
+function clearSecret(){
+  cancelLookup();
+  const key=form.elements.namedItem('api_key');if(key)key.value='';
+}
+function closeEditor(){clearSecret();editor.close();}
+editor.oncancel=clearSecret;
+editor.querySelector('[data-close]').onclick=closeEditor;
 function openEditor(change){
-  editorTicket=snapshot.ticket;form.onsubmit=e=>{e.preventDefault();saveChange(change());};editor.showModal();
+  editorTicket=snapshot.ticket;
+  form.onsubmit=e=>{
+    e.preventDefault();if(busy || modelLookup)return;
+    const payload=change();if(payload)saveChange(payload);
+  };
+  editor.showModal();
 }
 function editModel(p){
-  beginEdit(p?'编辑模型':'添加模型','填写完整端点，不要填写密钥。协议由端点路径决定：Responses 使用 /responses，其他路径使用 Chat Completions。',p && {kind:'remove_model',id:p.id});
-  const name=field('显示名称','name',p?.name || '');
-  const provider=field('服务商','provider',p?.provider || '');
-  const endpoint=field('API 地址','endpoint',p?.endpoint || '','url',true);endpoint.placeholder='完整 HTTPS 端点';
-  const model=field('模型 ID','model',p?.model || '');
-  const protocol=field('API 协议','protocol',p?.endpoint.endsWith('/responses')?'responses':'chat',[['chat','Chat Completions'],['responses','Responses']]);
-  endpoint.oninput=()=>{protocol.value=endpoint.value.trim().endsWith('/responses')?'responses':'chat';};
-  protocol.onchange=()=>{
-    if(endpoint.value)endpoint.value=endpoint.value.replace(/(?:\/responses|\/chat\/completions)?\/?$/,'')+(protocol.value==='responses'?'/responses':'/chat/completions');
+  beginEdit(p?'编辑模型':'添加模型','获取列表仅向所填服务发送 API Key，不发送对话。密钥仅保留在本机服务内存中，重启后需重新填写。',p && {kind:'remove_model',id:p.id});
+  const endpoint=field('API 地址','endpoint',p?.endpoint || '','url',true);
+  endpoint.placeholder='OpenAI 兼容服务的基础地址或完整接口地址';endpoint.maxLength=1024;
+  const key=field('API Key','api_key','','password',true);
+  key.autocomplete='new-password';key.maxLength=4096;key.required=false;
+  const model=field('模型 ID','model',p?.model || '','text',true);
+  model.placeholder='填写服务商提供的模型 ID';model.maxLength=192;
+  const choices=field('选择对话模型','available','',[],true);
+  const options=append(byId('editFields'),'div','');options.className='wide';options.id='modelOptions';
+  const manual=rowButton(options,'手动填写模型 ID',()=>{cancelLookup();show('manual');model.focus();});
+  const fetchList=rowButton(options,'获取模型列表',()=>{if(endpoint.reportValidity())discover();});
+  const advanced=append(byId('editFields'),'details','');advanced.className='wide';
+  append(advanced,'summary','高级设置');
+  const fields=append(advanced,'div','');fields.className='fields';
+  const protocolFor=value=>/\/responses\/?$/.test(value)?'responses':'chat/completions';
+  const protocol=field('API 协议','protocol',protocolFor(endpoint.value),[['chat/completions','Chat Completions'],['responses','Responses']],true,fields);
+  const name=field('显示名称','name',p && p.name!==p.model?p.name:'','text',false,fields);
+  name.required=false;name.placeholder='默认使用模型 ID';
+  const provider=field('服务商','provider',p?.provider || '','text',false,fields);
+  provider.required=false;provider.placeholder='默认使用服务域名';
+  const calls=field('请求上限','calls',p?.calls ?? 8,'number',false,fields);calls.min=1;calls.max=24;
+  const output=field('输出 Token 上限','output',p?.output ?? 1024,'number',false,fields);output.min=1;output.max=2048;
+  const enabled=field('启用模型','enabled',p?.enabled ?? true,'checkbox',false,fields);
+  const preferred=field('设为默认模型','preferred',p?p.id===snapshot.default:!snapshot.models.some(m=>m.enabled && m.ready && m.id===snapshot.default),'checkbox',false,fields);
+  const clear=p?.has_key && field('清除本次填写的密钥','clearKey',false,'checkbox',true,fields);
+  if(clear)clear.onchange=()=>{key.value='';key.disabled=clear.checked;invalidate();};
+
+  let mode;
+  function show(next){
+    mode=next;
+    model.parentElement.hidden=model.disabled=next!=='manual';
+    choices.parentElement.hidden=choices.disabled=next!=='list';
+    manual.hidden=next==='manual';fetchList.hidden=next!=='manual';
+    set('saveItem',next==='initial'?'获取模型':'保存');
+    set('editError','');
+  }
+  function invalidate(){
+    cancelLookup();
+    show(mode==='list'?'initial':mode);
+    const same=p?.ready && endpoint.value.trim()===p.endpoint && protocol.value===protocolFor(p.endpoint) && model.value.trim()===p.model;
+    key.placeholder=same?'已配置，留空保持不变':'粘贴 API Key（本机回环服务可留空）';
+  }
+  endpoint.oninput=()=>{
+    key.value='';
+    protocol.value=protocolFor(endpoint.value.trim());
+    if(p && provider.value===p.provider)provider.value='';
+    invalidate();
   };
-  const calls=field('请求上限','calls',p?.calls ?? 8,'number');calls.min=1;calls.max=24;
-  const output=field('输出 Token 上限','output',p?.output ?? 1024,'number');output.min=1;output.max=2048;
-  const enabled=field('启用模型','enabled',p?.enabled ?? true,'checkbox');
-  const preferred=field('设为默认模型','preferred',p?p.id===snapshot.default:!snapshot.default,'checkbox');
-  openEditor(()=>({kind:'save_model',preferred:preferred.checked,model:{id:p?.id || 0,name:name.value.trim(),provider:provider.value.trim(),model:model.value.trim(),endpoint:endpoint.value.trim(),calls:+calls.value,output:+output.value,enabled:enabled.checked}}));
+  protocol.onchange=()=>{
+    endpoint.value=endpoint.value.replace(/\/(responses|chat\/completions)\/?$/,'/'+protocol.value);
+    invalidate();
+  };
+  model.oninput=key.oninput=invalidate;
+  function connection(list){
+    const raw=endpoint.value.trim();
+    let url;
+    try{url=new URL(raw);}catch{set('editError','请填写完整 API 地址');return;}
+    if(url.protocol==='http:' && url.hostname==='localhost')url.hostname='127.0.0.1';
+    const local=url.protocol==='http:' && url.hostname==='127.0.0.1';
+    if((!local && url.protocol!=='https:') || url.username || url.password || url.search || url.hash){
+      set('editError','请填写不含密钥、查询参数或片段的 HTTPS 地址，或本机回环地址。');return;
+    }
+    // 保留完整接口地址；根地址或 /v1 等前缀默认走 Chat Completions。
+    let target=raw;
+    if(raw!==p?.endpoint || protocol.value!==protocolFor(raw)){
+      const path=url.pathname.replace(/\/+$/,'') || '/v1';
+      url.pathname=path.replace(/\/(responses|chat\/completions)$/,'')+'/'+protocol.value;
+      target=url.href;
+    }
+    const id=(mode==='list'?choices:model).value.trim();
+    const secret=key.value.trim().replace(/^Bearer\s+/i,'');
+    const keep=!list && p?.ready && target===p.endpoint && id===p.model;
+    if(!secret && !local && !keep && (list || enabled.checked)){
+      set('editError',list?'获取模型列表需要重新输入 API Key。':'请为此地址和模型填写 API Key。');key.focus();return;
+    }
+    return {target,secret,id,host:url.hostname};
+  }
+  async function discover(){
+    const config=connection(true);if(!config || modelLookup || busy)return;
+    modelLookup=new AbortController();const {signal}=modelLookup;
+    byId('saveItem').disabled=true;set('saveItem','获取中…');set('editError','');
+    try{
+      const ids=JSON.parse(await post('models',{ticket:editorTicket,endpoint:config.target,api_key:config.secret},signal));
+      if(signal.aborted)return;
+      choices.replaceChildren();
+      if(ids.length>1)choices.add(new Option('请选择模型',''));
+      for(const id of ids)choices.add(new Option(id,id));
+      if(ids.includes(model.value))choices.value=model.value;
+      show('list');choices.focus();
+    }catch(e){
+      if(signal.aborted)return;
+      show('manual');set('editError',e instanceof TypeError?'连接失败，可手动填写模型 ID。':e.message);
+    }finally{
+      if(!signal.aborted){modelLookup=null;byId('saveItem').disabled=false;}
+    }
+  }
+  show(p?'manual':'initial');invalidate();
+  openEditor(()=>{
+    if(mode==='initial'){discover();return;}
+    const config=connection(false);if(!config)return;
+    const {target,secret,id,host}=config;
+    return {kind:'save_model',preferred:preferred.checked,api_key:clear?.checked?'':secret || undefined,
+      model:{id:p?.id || 0,name:name.value.trim() || id,provider:provider.value.trim() || host,
+        model:id,endpoint:target,calls:+calls.value,output:+output.value,enabled:enabled.checked}};
+  });
+  (p?key:endpoint).focus();
 }
 function editProject(p,selected){
   if(!snapshot)return;
@@ -142,10 +256,11 @@ async function saveChange(change){
   busy=true;controls();byId('saveItem').disabled=true;
   try{
     if(creating && snapshot.projects.some(p=>p.path===change.path)){
-      editor.close();prefs.close();busy=false;return switchChat('',snapshot.projects.find(p=>p.path===change.path).id);
+      closeEditor();prefs.close();busy=false;return switchChat('',snapshot.projects.find(p=>p.path===change.path).id);
     }
     await post('control',{action:'manage',ticket:editorTicket,change});
-    editor.close();await refresh();busy=false;
+    closeEditor();await refresh();busy=false;
+    if(change.kind==='save_model' && !chatId && (change.preferred || !profile()?.ready))startSelection(null);
     if(creating){
       const p=snapshot.projects.find(p=>!prior.has(p.id));
       if(p){

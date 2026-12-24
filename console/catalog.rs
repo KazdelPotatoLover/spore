@@ -1,7 +1,11 @@
-//! 可保存的是路由说明，不是凭证。模型地址的信任只来自本次启动。
+//! 名录只保存路由信息。页面密钥构建的客户端仅在当前进程中有效。
 use super::{nonce, profile::Profile};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use spore::llm::openai::OpenAi;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,6 +18,36 @@ pub struct Model {
     pub calls: usize,
     pub output: u64,
     pub enabled: bool,
+    #[serde(skip)]
+    pub client: Option<Arc<OpenAi>>,
+    // 本机端口在重启后可能被另一服务使用，不从持久化地址恢复访问权限。
+    #[serde(skip)]
+    pub local_session: bool,
+}
+
+pub(super) fn endpoint_url(endpoint: &str) -> Result<reqwest::Url, &'static str> {
+    let u = reqwest::Url::parse(endpoint).map_err(|_| "请填写完整 API 地址")?;
+    if !(u.scheme() == "https" || (u.scheme() == "http" && u.host_str() == Some("127.0.0.1")))
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.fragment().is_some()
+        || u.query().is_some()
+        || endpoint.len() > 1024
+        || endpoint.chars().any(char::is_whitespace)
+    {
+        return Err("仅支持无凭证、无查询参数的 HTTPS 地址或本机回环地址");
+    }
+    Ok(u)
+}
+
+pub(super) fn validate_key(key: &str, endpoint: &str) -> Result<(), &'static str> {
+    if key.len() > 4096 || !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("请检查 API Key，不要包含空格或 Bearer 前缀");
+    }
+    if key.len() >= 8 && endpoint.contains(key) {
+        return Err("不要将 API Key 写入地址");
+    }
+    Ok(())
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Project {
@@ -64,26 +98,24 @@ impl Catalog {
                         calls,
                         output,
                         enabled: true,
+                        client: None,
+                        local_session: false,
                     },
                     self.default == 0,
+                    None,
                 )?;
             }
             self.imported.push(key);
         }
         Ok(())
     }
-    pub fn save_model(&mut self, mut model: Model, preferred: bool) -> Result<(), &'static str> {
-        let u = reqwest::Url::parse(&model.endpoint).map_err(|_| "请填写完整模型地址")?;
-        if !(u.scheme() == "https" || (u.scheme() == "http" && u.host_str() == Some("127.0.0.1")))
-            || !u.username().is_empty()
-            || u.password().is_some()
-            || u.fragment().is_some()
-            || u.query().is_some()
-            || model.endpoint.len() > 1024
-            || model.endpoint.chars().any(char::is_whitespace)
-        {
-            return Err("仅支持无凭证、无查询参数的 HTTPS 地址或本机回环地址");
-        }
+    fn save_model(
+        &mut self,
+        mut model: Model,
+        preferred: bool,
+        api_key: Option<String>,
+    ) -> Result<(), &'static str> {
+        model.local_session = endpoint_url(&model.endpoint)?.scheme() == "http";
         if !label(&model.name)
             || !label(&model.model)
             || !label(&model.provider)
@@ -97,8 +129,33 @@ impl Catalog {
             .iter()
             .any(|m| m.id != model.id && m.model == model.model && m.endpoint == model.endpoint)
         {
-            return Err("该模型已经存在");
+            return Err("该模型已存在，请在模型管理中编辑对应模型");
         }
+        // 不跨地址、模型或记录复用页面密钥。省略表示保留，显式空串表示清除。
+        model.client = match api_key.as_deref() {
+            None => self
+                .models
+                .iter()
+                .find(|old| {
+                    old.id == model.id && old.endpoint == model.endpoint && old.model == model.model
+                })
+                .and_then(|old| old.client.clone()),
+            Some("") => None,
+            Some(key) => {
+                validate_key(key, &model.endpoint)?;
+                if key.len() >= 8
+                    && [&model.model, &model.name, &model.provider]
+                        .iter()
+                        .any(|s| s.contains(key))
+                {
+                    return Err("不要将 API Key 写入模型信息");
+                }
+                let client = OpenAi::new(&model.endpoint, &model.model)
+                    .and_then(|c| c.with_api_key(key))
+                    .map_err(|_| "请检查 API 地址和 API Key")?;
+                Some(Arc::new(client))
+            }
+        };
         if model.id == 0 {
             if self.models.len() >= 32 {
                 return Err("最多保存 32 个模型");
@@ -199,6 +256,7 @@ pub enum Change {
     SaveModel {
         model: Model,
         preferred: bool,
+        api_key: Option<String>,
     },
     RemoveModel {
         id: usize,
@@ -218,7 +276,11 @@ pub enum Change {
 impl Catalog {
     pub fn edit(&mut self, change: Change, db: &Path) -> Result<(), &'static str> {
         match change {
-            Change::SaveModel { model, preferred } => self.save_model(model, preferred)?,
+            Change::SaveModel {
+                model,
+                preferred,
+                api_key,
+            } => self.save_model(model, preferred, api_key)?,
             Change::RemoveModel { id } => {
                 self.models.retain(|m| m.id != id);
                 if id == self.default {

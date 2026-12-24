@@ -17,6 +17,8 @@
     <symbol id="i-search" viewBox="0 0 24 24"><path d="M17 17l4 4 M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0"/></symbol>
     <symbol id="i-panel" viewBox="0 0 24 24"><path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2M9 4v16"/></symbol>
     <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.9 13.3A9 9 0 0 1 10.7 3.1 9 9 0 1 0 20.9 13.3Z"/></symbol>
     <symbol id="i-gear" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0m6 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
     <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
@@ -61,6 +63,7 @@
         <button id="phoneSearch" class="square" aria-label="搜索对话" title="搜索对话"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button><button id="phoneExpand" class="square" aria-label="展开侧栏" title="展开侧栏"><svg class="icon" aria-hidden="true"><use href="#i-panel"/></svg></button>
         <b id="title">新会话</b>
         <button id="toggleStats" aria-label="运行详情" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-chart"/></svg><span>运行详情</span></button>
+        <button id="toggleTheme" class="square" aria-label="切换到夜间模式" title="切换到夜间模式"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg></button>
       </header>
       <div id="work" class="start">
         <div id="messages" hidden role="log" aria-label="当前对话"></div>
@@ -101,11 +104,10 @@
   </div>
   <dialog id="settings" aria-labelledby="settingsTitle">
     <div class="line"><h2 id="settingsTitle">设置</h2><button class="square" data-close="settings" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-    <div class="tabs"><button data-tab="models">模型管理</button><button data-tab="appearance">外观</button><button data-tab="folders">项目管理</button><button data-tab="privacy">数据与隐私</button></div>
+    <div class="tabs"><button data-tab="models">模型管理</button><button data-tab="folders">项目管理</button><button data-tab="privacy">数据与隐私</button></div>
     <section id="models"><div class="line"><h3>模型服务</h3><button id="addModel"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加模型</button></div><div id="profiles"></div>
-      <details id="setup"><summary>如何安全接入模型？</summary><p>先在此保存模型和完整 API 地址。只有启动时授权的地址才能使用终端凭证。新地址需在 WSL 终端运行以下命令，把占位符换成已核对的完整地址，再按提示输入密钥。</p><code>bash examples/workbench.sh --endpoint '完整 HTTPS 地址'</code><p>不要在地址、名称或项目文件中填写密钥。保存和切换模型不会调用模型。</p></details>
+      <p>添加模型时填写 API 地址和 API Key 即可。已有模型可直接编辑密钥。</p>
     </section>
-    <section id="appearance" hidden><h3>界面主题</h3><div id="themes"><button data-theme="auto">跟随系统</button><button data-theme="light">白天模式</button><button data-theme="dark">黑天模式</button></div></section>
     <section id="folders" hidden><div class="line"><h3>本机目录</h3><button id="addFolder"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>添加项目</button></div><div id="folderList"></div></section>
     <section id="privacy" hidden><h3>本机数据</h3><p>项目、模型配置和公开问答保存在本机 SQLite 中，最多 32 个会话，每个 32 轮。仅保留附件名，回答可能引用附件内容。移除项目后，旧会话只供回看。</p><p>最近搜索仅保存在当前浏览器。删除记录不会删除会话。</p><button id="forget">清空搜索记录</button><button id="clearChats" class="danger">删除全部对话</button></section>
     <p id="manageError" class="alert" role="alert"></p>

@@ -135,7 +135,10 @@ byId('model').onclick=()=>popup(byId('model'),add=>{
   const rows=snapshot.models.filter(m=>m.enabled);
   if(rows.length)append(menu,'h3','选择模型');
   for(const m of rows){
-    const b=add(m.name,()=>choose(m.id,limits));
+    const b=add(m.name,()=>{
+      if(m.ready)choose(m.id,limits);
+      else{settings();editModel(m);}
+    });
     b.title=m.model+' · '+m.endpoint;
     append(b,'small',m.ready?m.provider:'待配置');
     if(m.id===modelId)icon(b,'check');
@@ -394,7 +397,13 @@ byId('review').onclose=()=>{reviewDraft=null;};
 byId('preview').onclick=()=>{
   if(byId('preview').disabled || active())return;
   const text=goal.value.trim(),p=profile();
-  if(!p?.ready){settings();set('manageError','请先配置并选择可用的模型。');byId('setup').open=true;return;}
+  if(!p?.ready){
+    settings();
+    if(p)editModel(p);
+    else if(!snapshot.models.length)editModel();
+    else set('manageError','请添加模型，或编辑已有模型并填写 API Key。');
+    return;
+  }
   if(bytes(text)>8192)return problem('消息超过 8192 字节，请缩短。');
   if(projectId && !project())return problem('项目已移除，请新建会话。');
   if(grants().unavailable)return problem('该目录绑定了其他模型，请切换至已授权的模型。');

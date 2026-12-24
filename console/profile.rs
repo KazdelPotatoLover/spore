@@ -35,7 +35,7 @@ impl Profile {
     }
 
     pub fn connect(config: Config, local: bool) -> Result<Self, &'static str> {
-        // 本机回环永不接收线上凭证。
+        // 本机回环绝不继承终端的线上凭证。
         let client = if local {
             Some(config.client()?)
         } else if let Ok(key) = std::env::var("SPORE_API_KEY")
@@ -56,6 +56,74 @@ impl Profile {
             local,
         })
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ModelQuery {
+    pub ticket: String,
+    endpoint: String,
+    api_key: String,
+}
+
+// 仅在用户点击获取模型时请求同一服务的 /models，不读取环境变量或已保存的客户端。
+pub(super) async fn list_models(query: ModelQuery) -> Result<Vec<String>, &'static str> {
+    const LIMIT: usize = 512 * 1024;
+    const UNAVAILABLE: &str = "无法获取模型列表，请检查地址或手动填写模型 ID";
+    let mut url = super::catalog::endpoint_url(&query.endpoint)?;
+    super::catalog::validate_key(&query.api_key, &query.endpoint)?;
+    let prefix = url
+        .path()
+        .strip_suffix("/chat/completions")
+        .or_else(|| url.path().strip_suffix("/responses"))
+        .ok_or(UNAVAILABLE)?;
+    url.set_path(&format!("{prefix}/models"));
+    let mut req = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|_| UNAVAILABLE)?
+        .get(url);
+    if !query.api_key.is_empty() {
+        req = req.bearer_auth(&query.api_key);
+    }
+    let mut response = req.send().await.map_err(|_| UNAVAILABLE)?;
+    if matches!(response.status().as_u16(), 401 | 403) {
+        return Err("服务拒绝访问，请检查 API 地址和 API Key");
+    }
+    if !response.status().is_success()
+        || response.content_length().is_some_and(|n| n > LIMIT as u64)
+    {
+        return Err(UNAVAILABLE);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| UNAVAILABLE)? {
+        if bytes.len() + chunk.len() > LIMIT {
+            return Err(UNAVAILABLE);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let data: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)?;
+    let mut ids: Vec<_> = data["data"]
+        .as_array()
+        .ok_or(UNAVAILABLE)?
+        .iter()
+        .filter_map(|entry| entry["id"].as_str())
+        .filter(|id| {
+            !id.trim().is_empty()
+                && id.len() <= 192
+                && !id.chars().any(char::is_control)
+                && (query.api_key.is_empty() || !id.contains(&query.api_key))
+        })
+        .map(str::to_owned)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    if ids.is_empty() {
+        return Err(UNAVAILABLE);
+    }
+    Ok(ids)
 }
 
 pub fn load(trusted: &mut Vec<String>) -> Result<Vec<Profile>, &'static str> {

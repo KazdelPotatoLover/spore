@@ -66,6 +66,9 @@ button.primary:enabled:hover,#preview:enabled:hover { background:#374cc7; color:
 #title { margin-right:auto; min-width:0; font-size:14px; font-weight:500; color:var(--fg) }
 #toggleStats { flex:none; font-size:13px; gap:7px; border:1px solid var(--line) }
 #toggleStats[aria-expanded=true] { color:var(--accent); background:var(--accent-bg); border-color:transparent }
+#toggleTheme { border-radius:50%; color:var(--fg) }
+#toggleTheme .icon { width:20px; height:20px }
+#toggleTheme:hover { color:var(--accent); background:var(--accent-bg) }
 #phoneSearch,#phoneExpand { display:none }
 #work { display:flex; flex-direction:column; flex:1; min-height:0; overflow:auto; align-items:center; gap:12px; padding-bottom:max(20px,env(safe-area-inset-bottom)) }
 #work.start { padding:24px 0 11vh; gap:33px; background:radial-gradient(ellipse 42% 42% at 50% 37%,#6966ed08,transparent) }
@@ -169,14 +172,22 @@ dialog[open],#menu:popover-open { animation:enter .18s ease-out }
 #settings section>.line { margin:20px 0 8px }
 #settings h3 { margin:12px 0 }
 #settings section>.line button,#forget { font-size:13px; color:var(--accent) }
-.tabs,#themes { display:flex; gap:4px; padding:4px; margin:18px 0; background:var(--rail); border:1px solid var(--line); border-radius:12px; flex-wrap:wrap }
-.tabs button,#themes button { flex:1; font-size:13px; padding:0 6px; white-space:nowrap; color:var(--dim) }
-.tabs [aria-pressed=true],#themes [aria-pressed=true] { color:var(--accent); background:var(--paper); box-shadow:var(--lift); font-weight:600 }
+.tabs { display:flex; gap:4px; padding:4px; margin:18px 0; background:var(--rail); border:1px solid var(--line); border-radius:12px; flex-wrap:wrap }
+.tabs button { flex:1; font-size:13px; padding:0 6px; white-space:nowrap; color:var(--dim) }
+.tabs [aria-pressed=true] { color:var(--accent); background:var(--paper); box-shadow:var(--lift); font-weight:600 }
 .item { display:flex; align-items:center; gap:4px; padding:12px 0; border-top:1px solid var(--line) }
 .item>div { flex:1; min-width:0 }
 .item p { margin:3px 0; font-size:12px }
 .item button { font-size:13px; padding:0 9px }
 #editFields { margin:20px 0; gap:16px 12px }
+#editFields label,#editFields details { min-width:0 }
+#editFields summary { margin:0; font-size:13px; color:var(--fg) }
+#editFields details .fields { gap:14px 12px; margin-top:14px }
+#modelOptions { display:flex; gap:8px; flex-wrap:wrap; margin-top:-8px }
+#modelOptions button { color:var(--accent); font-size:13px; padding:0 4px }
+#modelOptions button:first-child { margin-right:auto }
+#editFields input[type=password] { letter-spacing:.08em }
+#editFields input[type=password]::placeholder { letter-spacing:normal }
 .wide { grid-column:1/-1 }
 .projectPath { display:flex; align-items:flex-end; gap:8px }
 .projectPath label { min-width:0; flex:1 }
