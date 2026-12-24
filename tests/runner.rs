@@ -346,3 +346,113 @@ async fn multi_wave_retries_unsolved_with_handoff_and_queues_env_slots() {
     assert_eq!(second.lease.epoch, 2);
     assert!(coord.close(env_plat.as_ref(), "B").await.unwrap());
 }
+
+#[tokio::test]
+async fn balanced_strategy_interleaves_fast_and_hard_questions() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake: FakeCompetition = serde_json::from_value(json!({
+        "paper": {
+            "id": "balanced-paper",
+            "deadline_ms": 60_000,
+            "questions": [
+                {"id": "Q500", "name": "Q500", "description": "solve Q500", "kind": "demo", "points": 500},
+                {"id": "Q400", "name": "Q400", "description": "solve Q400", "kind": "demo", "points": 400},
+                {"id": "Q300", "name": "Q300", "description": "solve Q300", "kind": "demo", "points": 300},
+                {"id": "Q200", "name": "Q200", "description": "solve Q200", "kind": "demo", "points": 200},
+                {"id": "Q100B", "name": "Q100B", "description": "solve Q100B", "kind": "demo", "points": 100},
+                {"id": "Q100A", "name": "Q100A", "description": "solve Q100A", "kind": "demo", "points": 100}
+            ]
+        },
+        "judge_ms": 5,
+        "answers": {
+            "Q500": "ans-Q500",
+            "Q400": "ans-Q400",
+            "Q300": "ans-Q300",
+            "Q200": "ans-Q200",
+            "Q100B": "ans-Q100B",
+            "Q100A": "ans-Q100A"
+        },
+        "hints": {}
+    }))
+    .unwrap();
+    let platform = Arc::new(FakePlatform::new(fake, None).with_poll_step_ms(5));
+    let seen_order = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+    struct OrderAssembler {
+        seen_order: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+    impl TaskAssembler for OrderAssembler {
+        type Model = ScriptedModel;
+        type LocalTools = Registry<'static>;
+
+        fn assemble(
+            &self,
+            ctx: &TaskContext<'_>,
+        ) -> Result<AssembledTask<Self::Model, Self::LocalTools>, String> {
+            self.seen_order
+                .lock()
+                .unwrap()
+                .push(ctx.question.id.clone());
+            let mut turns = VecDeque::new();
+            turns.push_back(Turn::ToolCalls {
+                calls: vec![ToolCall {
+                    id: format!("s-{}", ctx.question.id),
+                    name: "submit_answer".into(),
+                    arguments: json!({"answer": format!("ans-{}", ctx.question.id)}),
+                }],
+                text: None,
+            });
+            let reg = Registry::with_allowed_list(&ctx.workspace, ["read_text".into()])
+                .map_err(|e| e.to_string())?;
+            Ok(AssembledTask {
+                model: ScriptedModel {
+                    turns,
+                    counter: Arc::new(AtomicUsize::new(0)),
+                },
+                tools: reg,
+                system: None,
+                goal: ctx.question.description.clone(),
+            })
+        }
+    }
+
+    let cfg = RunnerConfig {
+        run_id: "balanced-1".into(),
+        database: dir.path().join("state.db"),
+        workspace_root: dir.path().join("ws"),
+        strategy: Strategy::Balanced,
+        max_agents: 1,
+        max_execution: 1,
+        max_models: 1,
+        max_tools: 1,
+        max_rounds_per_task: 4,
+        task_timeout: Duration::from_secs(10),
+        context_bytes: 64 * 1024,
+        output_bytes: 8192,
+        allow_envs: false,
+        max_active_envs: None,
+        max_waves: 1,
+        hint_budget: 0,
+        max_submissions_per_task: 2,
+        only_question: None,
+        max_tasks: None,
+        db_reserve_bytes: None,
+    };
+
+    let summary = Runner::execute(
+        cfg,
+        platform,
+        Arc::new(OrderAssembler {
+            seen_order: seen_order.clone(),
+        }),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.solved, 6);
+    // 2 快 + 1 难交错顺序：Q100A, Q100B, Q500, Q200, Q300, Q400
+    assert_eq!(
+        *seen_order.lock().unwrap(),
+        vec!["Q100A", "Q100B", "Q500", "Q200", "Q300", "Q400"]
+    );
+}

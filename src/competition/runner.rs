@@ -195,7 +195,7 @@ impl Runner {
             observer.clone(),
         );
         if let Some(limit) = config.max_active_envs {
-            lease_coord = lease_coord.with_env_limit(limit, Duration::from_secs(20));
+            lease_coord = lease_coord.with_env_limit(limit, Duration::from_secs(30));
         }
         let leases = Arc::new(lease_coord);
         if config.allow_envs {
@@ -517,7 +517,7 @@ where
         goal,
     };
     let mut agent = Agent::new(&task, wave_rounds, task_deadline);
-    agent.context_window(config.context_bytes, |_| None);
+    agent.context_window(config.context_bytes, summarize_tool_value);
     agent.set_output_limit(config.output_bytes);
     agent.set_truncation_retries(3);
     if let Some(sys) = system_prompt {
@@ -640,7 +640,72 @@ fn order_questions(paper: &Paper, subset: &[Question], strategy: Strategy) -> Ve
         stages[idx] = Stage::Submitted(idx);
         ordered.push(sub_paper.questions[idx].clone());
     }
+    if strategy == Strategy::Balanced && ordered.len() > 2 {
+        // 按（难度升序, 分值升序, ID 升序）排列后做 2 快 + 1 难交错编排，
+        // 既让低分快题在前 10 分钟迅速落袋释放槽位，又让高分难题从 t=0 就开始完整连续长会话。
+        ordered.sort_by(|a, b| {
+            let da = a.difficulty.unwrap_or(1);
+            let db = b.difficulty.unwrap_or(1);
+            (da, a.points, a.id.as_str()).cmp(&(db, b.points, b.id.as_str()))
+        });
+        let mut mixed = Vec::with_capacity(ordered.len());
+        let mut left = 0usize;
+        let mut right = ordered.len();
+        let mut step = 0usize;
+        while left < right {
+            if step % 3 == 2 {
+                right -= 1;
+                mixed.push(ordered[right].clone());
+            } else {
+                mixed.push(ordered[left].clone());
+                left += 1;
+            }
+            step += 1;
+        }
+        return mixed;
+    }
     ordered
+}
+
+fn summarize_tool_value(value: &serde_json::Value) -> Option<String> {
+    let obj = value.as_object()?;
+    let mut parts = Vec::new();
+    if let Some(code) = obj.get("exit_code").and_then(serde_json::Value::as_i64) {
+        parts.push(format!("exit={code}"));
+    }
+    if obj.get("timed_out").and_then(serde_json::Value::as_bool) == Some(true) {
+        parts.push("timed_out=true".into());
+    }
+    if let Some(status) = obj.get("status").and_then(serde_json::Value::as_str) {
+        parts.push(format!("status={status}"));
+    }
+    if let Some(endpoint) = obj.get("endpoint").and_then(serde_json::Value::as_str) {
+        parts.push(format!("endpoint={endpoint}"));
+    }
+    if let Some(path) = obj
+        .get("stdout_path")
+        .or_else(|| obj.get("stderr_path"))
+        .or_else(|| obj.get("path"))
+        .and_then(serde_json::Value::as_str)
+    {
+        parts.push(format!("path={path}"));
+    }
+    if let Some(snippet) = obj
+        .get("stdout")
+        .or_else(|| obj.get("text"))
+        .or_else(|| obj.get("stderr"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let compact: String = snippet.split_whitespace().collect::<Vec<_>>().join(" ");
+        parts.push(head_utf8(&compact, 140).to_owned());
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let summary = parts.join(" | ");
+    Some(head_utf8(&summary, 240).to_owned())
 }
 
 fn sanitize_id(raw: &str) -> String {

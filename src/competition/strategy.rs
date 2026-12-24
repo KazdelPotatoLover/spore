@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 pub enum Strategy {
     Ordered,
     Dynamic,
+    /// 高低分混排：让低分快题与高分难题交错起步，兼顾快速得分与难题连续攻坚时间。
+    Balanced,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -34,7 +36,7 @@ impl Strategy {
             });
         match self {
             Self::Ordered => ready.next(),
-            Self::Dynamic => ready.min_by_key(|(_, q, since)| priority(q, *since)),
+            Self::Dynamic | Self::Balanced => ready.min_by_key(|(_, q, since)| priority(q, *since)),
         }
         .map(|(i, _, _)| i)
     }

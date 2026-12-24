@@ -113,7 +113,7 @@ impl LeaseCoordinator {
             run_id,
             reconciled: Mutex::new(false),
             max_active_envs: 3,
-            env_wait_timeout: Duration::from_secs(20),
+            env_wait_timeout: Duration::from_secs(30),
             env_slots: Arc::new(Semaphore::new(3)),
             active: Mutex::new(BTreeMap::new()),
             hint_budget,
