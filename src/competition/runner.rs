@@ -14,7 +14,7 @@ use crate::storage::sqlite::{RunSnapshot, Store};
 use crate::tool::{Composite, Tools};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -242,40 +242,31 @@ impl Runner {
         let max_waves = config.max_waves.max(1);
         let concurrency = config.max_agents.max(1);
 
-        for wave in 1..=max_waves {
-            let mut pending: Vec<Question> = ordered
-                .iter()
-                .filter(|q| {
-                    if platform.is_completed(&q.id) {
-                        records.entry(q.id.clone()).or_insert_with(|| TaskRecord {
-                            question_id: q.id.clone(),
-                            name: q.name.clone(),
-                            kind: q.kind.clone(),
-                            points: q.points,
-                            status: "completed".into(),
-                            model_calls: 0,
-                            submissions: 0,
-                            accepted_answer: None,
-                            stop_reason: None,
-                        });
-                        return false;
-                    }
-                    records.get(&q.id).is_none_or(|r| r.status != "completed")
-                })
-                .cloned()
-                .collect();
-            if pending.is_empty() {
-                break;
-            }
-            if wave > 1 {
-                if let Some(deadline) = wall_deadline
-                    && deadline.saturating_duration_since(Instant::now()) <= settle_reserve
-                {
-                    break;
+        let mut primary: VecDeque<Question> = ordered
+            .iter()
+            .filter(|q| {
+                if platform.is_completed(&q.id) {
+                    records.entry(q.id.clone()).or_insert_with(|| TaskRecord {
+                        question_id: q.id.clone(),
+                        name: q.name.clone(),
+                        kind: q.kind.clone(),
+                        points: q.points,
+                        status: "completed".into(),
+                        model_calls: 0,
+                        submissions: 0,
+                        accepted_answer: None,
+                        stop_reason: None,
+                    });
+                    return false;
                 }
-                // 续攻波次优先重跑前一轮因轮次/超时中断的在研题目，保留策略内分值序。
-                pending.sort_by_key(|q| wave_retry_rank(records.get(&q.id)));
-            }
+                records.get(&q.id).is_none_or(|r| r.status != "completed")
+            })
+            .cloned()
+            .collect();
+        let mut retries: Vec<(Question, usize)> = Vec::new();
+        let mut announced_waves: BTreeSet<usize> = BTreeSet::new();
+        if !primary.is_empty() {
+            announced_waves.insert(1);
             if let Some(obs) = &observer {
                 let remaining_ms = wall_deadline
                     .map(|d| d.saturating_duration_since(Instant::now()).as_millis() as u64);
@@ -284,66 +275,128 @@ impl Runner {
                     task_id: None,
                     phase: "wave_started".into(),
                     detail: json!({
-                        "wave": wave,
-                        "pending": pending.len(),
+                        "wave": 1,
+                        "pending": primary.len(),
                         "remaining_ms": remaining_ms,
                     }),
                 });
             }
+        }
 
-            let mut set: JoinSet<TaskRecord> = JoinSet::new();
-            while !pending.is_empty() || !set.is_empty() {
-                while set.len() < concurrency && !pending.is_empty() {
-                    if let Some(deadline) = wall_deadline
-                        && deadline.saturating_duration_since(Instant::now()) <= settle_reserve
-                    {
-                        pending.clear();
-                        break;
-                    }
-                    let question = pending.remove(0);
-                    let prior = (wave > 1)
-                        .then(|| records.get(&question.id).cloned())
-                        .flatten();
-                    let cfg = config.clone();
-                    let plat = platform.clone();
-                    let asm = assembler.clone();
-                    let rt = runtime.clone();
-                    let lease_coord = leases.clone();
-                    let db = store.clone();
-                    let obs = observer.clone();
-                    let effective_hard_deadline =
-                        wall_deadline.map(|d| d.checked_sub(settle_reserve).unwrap_or(d));
-                    set.spawn(async move {
-                        run_one(
-                            cfg,
-                            plat,
-                            asm,
-                            rt,
-                            lease_coord,
-                            db,
-                            obs,
-                            question,
-                            wave,
-                            prior,
-                            effective_hard_deadline,
-                        )
-                        .await
-                    });
+        // 无波次栅栏调度：优先派发首波未开题，首波派完后只要任意并发槽位释放，
+        // 立刻无缝接力未解题的下一波次，消除尾部单题拖慢整场的空等窗口。
+        let mut set: JoinSet<(Question, usize, TaskRecord)> = JoinSet::new();
+        while !primary.is_empty() || !retries.is_empty() || !set.is_empty() {
+            while set.len() < concurrency {
+                if let Some(deadline) = wall_deadline
+                    && deadline.saturating_duration_since(Instant::now()) <= settle_reserve
+                {
+                    primary.clear();
+                    retries.clear();
+                    break;
                 }
-                if let Some(joined) = set.join_next().await {
-                    match joined {
-                        Ok(rec) => {
-                            records.insert(rec.question_id.clone(), rec);
+                let next_job = if let Some(q) = primary.pop_front() {
+                    Some((q, 1usize))
+                } else if !retries.is_empty() {
+                    let best_idx = retries
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, (q, w))| (*w, wave_retry_rank(records.get(&q.id))))
+                        .map_or(0, |(i, _)| i);
+                    let (q, next_wave) = retries.remove(best_idx);
+                    if announced_waves.insert(next_wave)
+                        && let Some(obs) = &observer
+                    {
+                        let remaining_ms = wall_deadline.map(|d| {
+                            d.saturating_duration_since(Instant::now()).as_millis() as u64
+                        });
+                        obs.record(ObsEvent::Competition {
+                            run_id: config.run_id.clone(),
+                            task_id: None,
+                            phase: "wave_started".into(),
+                            detail: json!({
+                                "wave": next_wave,
+                                "pending": retries.len() + 1,
+                                "remaining_ms": remaining_ms,
+                            }),
+                        });
+                    }
+                    Some((q, next_wave))
+                } else {
+                    None
+                };
+                let Some((question, wave)) = next_job else {
+                    break;
+                };
+                if platform.is_completed(&question.id) {
+                    records
+                        .entry(question.id.clone())
+                        .and_modify(|r| {
+                            r.status = "completed".into();
+                            r.stop_reason = None;
+                        })
+                        .or_insert_with(|| TaskRecord {
+                            question_id: question.id.clone(),
+                            name: question.name.clone(),
+                            kind: question.kind.clone(),
+                            points: question.points,
+                            status: "completed".into(),
+                            model_calls: 0,
+                            submissions: 0,
+                            accepted_answer: None,
+                            stop_reason: None,
+                        });
+                    continue;
+                }
+                let prior = (wave > 1)
+                    .then(|| records.get(&question.id).cloned())
+                    .flatten();
+                let cfg = config.clone();
+                let plat = platform.clone();
+                let asm = assembler.clone();
+                let rt = runtime.clone();
+                let lease_coord = leases.clone();
+                let db = store.clone();
+                let obs = observer.clone();
+                let effective_hard_deadline =
+                    wall_deadline.map(|d| d.checked_sub(settle_reserve).unwrap_or(d));
+                let q_ret = question.clone();
+                set.spawn(async move {
+                    let rec = run_one(
+                        cfg,
+                        plat,
+                        asm,
+                        rt,
+                        lease_coord,
+                        db,
+                        obs,
+                        question,
+                        wave,
+                        prior,
+                        effective_hard_deadline,
+                    )
+                    .await;
+                    (q_ret, wave, rec)
+                });
+            }
+            if let Some(joined) = set.join_next().await {
+                match joined {
+                    Ok((question, wave, rec)) => {
+                        let solved =
+                            rec.status == "completed" || platform.is_completed(&question.id);
+                        records.insert(rec.question_id.clone(), rec);
+                        if !solved && wave < max_waves {
+                            retries.push((question, wave + 1));
                         }
-                        Err(err) => {
-                            if let Some(obs) = &observer {
-                                obs.record(ObsEvent::Competition {
-                                    run_id: config.run_id.clone(),
-                                    task_id: None,
-                                    phase: "worker_join_error".into(),
-                                    detail: json!({"error": err.to_string()}),
-                                });
-                            }
+                    }
+                    Err(err) => {
+                        if let Some(obs) = &observer {
+                            obs.record(ObsEvent::Competition {
+                                run_id: config.run_id.clone(),
+                                task_id: None,
+                                phase: "worker_join_error".into(),
+                                detail: json!({"error": err.to_string()}),
+                            });
                         }
                     }
                 }
@@ -520,6 +573,9 @@ where
     agent.context_window(config.context_bytes, summarize_tool_value);
     agent.set_output_limit(config.output_bytes);
     agent.set_truncation_retries(3);
+    if wave_rounds >= 50 {
+        agent.set_checkpoint_interval(30);
+    }
     if let Some(sys) = system_prompt {
         agent.set_system(sys);
     }

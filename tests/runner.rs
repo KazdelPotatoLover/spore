@@ -464,3 +464,143 @@ async fn balanced_strategy_interleaves_fast_and_hard_questions() {
         ]
     );
 }
+
+#[tokio::test]
+async fn seamless_wave_handoff_starts_wave2_without_waiting_for_slow_wave1_peer() {
+    use std::sync::atomic::AtomicBool;
+
+    let dir = tempfile::tempdir().unwrap();
+    let fake: FakeCompetition = serde_json::from_value(json!({
+        "paper": {
+            "id": "seamless-wave",
+            "deadline_ms": 60_000,
+            "questions": [
+                {"id": "FAST", "name": "FAST", "description": "fast", "kind": "demo", "points": 100},
+                {"id": "SLOW", "name": "SLOW", "description": "slow", "kind": "demo", "points": 200}
+            ]
+        },
+        "judge_ms": 5,
+        "answers": {
+            "FAST": "ok-fast",
+            "SLOW": "ok-slow"
+        },
+        "hints": {}
+    }))
+    .unwrap();
+    let platform = Arc::new(FakePlatform::new(fake, None).with_poll_step_ms(5));
+    let slow_done = Arc::new(AtomicBool::new(false));
+    let fast_wave2_while_slow_active = Arc::new(AtomicBool::new(false));
+
+    struct SeamlessModel {
+        id: String,
+        wave: usize,
+        slow_done: Arc<AtomicBool>,
+        fast_wave2_while_slow_active: Arc<AtomicBool>,
+    }
+
+    impl Model for SeamlessModel {
+        async fn respond(&mut self, _request: Request<'_>) -> Result<Turn, ModelError> {
+            if self.id == "SLOW" {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                self.slow_done.store(true, Ordering::SeqCst);
+                return Ok(Turn::ToolCalls {
+                    calls: vec![ToolCall {
+                        id: "sub-slow".into(),
+                        name: "submit_answer".into(),
+                        arguments: json!({"answer": "ok-slow"}),
+                    }],
+                    text: None,
+                });
+            }
+            if self.wave == 2 && !self.slow_done.load(Ordering::SeqCst) {
+                self.fast_wave2_while_slow_active
+                    .store(true, Ordering::SeqCst);
+            }
+            let ans = if self.wave == 1 { "wrong" } else { "ok-fast" };
+            Ok(Turn::ToolCalls {
+                calls: vec![ToolCall {
+                    id: format!("sub-fast-{}", self.wave),
+                    name: "submit_answer".into(),
+                    arguments: json!({"answer": ans}),
+                }],
+                text: None,
+            })
+        }
+    }
+
+    struct SeamlessAssembler {
+        fast_attempts: Arc<AtomicUsize>,
+        slow_done: Arc<AtomicBool>,
+        fast_wave2_while_slow_active: Arc<AtomicBool>,
+    }
+
+    impl TaskAssembler for SeamlessAssembler {
+        type Model = SeamlessModel;
+        type LocalTools = Registry<'static>;
+
+        fn assemble(
+            &self,
+            ctx: &TaskContext<'_>,
+        ) -> Result<AssembledTask<Self::Model, Self::LocalTools>, String> {
+            let wave = if ctx.question.id == "FAST" {
+                self.fast_attempts.fetch_add(1, Ordering::SeqCst) + 1
+            } else {
+                1
+            };
+            let reg = Registry::with_allowed_list(&ctx.workspace, ["read_text".into()])
+                .map_err(|e| e.to_string())?;
+            Ok(AssembledTask {
+                model: SeamlessModel {
+                    id: ctx.question.id.clone(),
+                    wave,
+                    slow_done: self.slow_done.clone(),
+                    fast_wave2_while_slow_active: self.fast_wave2_while_slow_active.clone(),
+                },
+                tools: reg,
+                system: None,
+                goal: ctx.question.description.clone(),
+            })
+        }
+    }
+
+    let cfg = RunnerConfig {
+        run_id: "seamless-1".into(),
+        database: dir.path().join("state.db"),
+        workspace_root: dir.path().join("ws"),
+        strategy: Strategy::Ordered,
+        max_agents: 2,
+        max_execution: 2,
+        max_models: 2,
+        max_tools: 2,
+        max_rounds_per_task: 1,
+        task_timeout: Duration::from_secs(10),
+        context_bytes: 64 * 1024,
+        output_bytes: 8192,
+        allow_envs: false,
+        max_active_envs: None,
+        max_waves: 2,
+        hint_budget: 0,
+        max_submissions_per_task: 4,
+        only_question: None,
+        max_tasks: None,
+        db_reserve_bytes: None,
+    };
+
+    let summary = Runner::execute(
+        cfg,
+        platform,
+        Arc::new(SeamlessAssembler {
+            fast_attempts: Arc::new(AtomicUsize::new(0)),
+            slow_done: slow_done.clone(),
+            fast_wave2_while_slow_active: fast_wave2_while_slow_active.clone(),
+        }),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.solved, 2);
+    assert!(
+        fast_wave2_while_slow_active.load(Ordering::SeqCst),
+        "Wave 2 should launch immediately in freed slot without waiting for slow Wave 1 task"
+    );
+}
