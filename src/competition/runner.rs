@@ -301,7 +301,9 @@ impl Runner {
                     let best_idx = retries
                         .iter()
                         .enumerate()
-                        .min_by_key(|(_, (q, w))| (*w, wave_retry_rank(records.get(&q.id))))
+                        .min_by_key(|(_, (q, w))| {
+                            (*w, wave_retry_rank(records.get(&q.id)), q.points)
+                        })
                         .map_or(0, |(i, _)| i);
                     let (q, next_wave) = retries.remove(best_idx);
                     if announced_waves.insert(next_wave)
@@ -829,27 +831,32 @@ fn wave_budgets(base_rounds: usize, base_timeout: Duration, wave: usize) -> (usi
             base_rounds
                 .saturating_mul(3)
                 .div_ceil(2)
-                .min(96)
+                .min(100)
                 .max(base_rounds),
-            base_timeout.saturating_mul(4) / 3,
+            base_timeout.saturating_mul(5) / 3,
         ),
         _ => (
             base_rounds.saturating_mul(2).min(120).max(base_rounds),
-            base_timeout.saturating_mul(3) / 2,
+            base_timeout.saturating_mul(2),
         ),
     }
 }
 
 fn wave_retry_rank(prior: Option<&TaskRecord>) -> u8 {
     let Some(reason) = prior.and_then(|r| r.stop_reason.as_deref()) else {
-        return 3;
+        return 4;
     };
-    if reason.contains("RoundLimit") || reason.contains("Deadline") {
+    if reason.contains("Unavailable")
+        || reason.contains("Transport")
+        || reason.contains("RateLimited")
+    {
         0
-    } else if reason.contains("Protocol") || reason.contains("NoProgress") {
+    } else if reason.contains("RoundLimit") || reason.contains("Deadline") {
         1
-    } else {
+    } else if reason.contains("Protocol") || reason.contains("NoProgress") {
         2
+    } else {
+        3
     }
 }
 
