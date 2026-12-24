@@ -340,6 +340,22 @@ impl Model for OpenAi {
     fn output_truncated(&self) -> bool {
         self.response_issue == Some(ResponseIssue::MaxOutputTokens)
     }
+    fn bump_output_limit(&mut self) -> bool {
+        const ADAPTIVE_CAP: u64 = 24_576;
+        let Some(current) = self.output_limit else {
+            return false;
+        };
+        if current >= ADAPTIVE_CAP {
+            return false;
+        }
+        let bumped = current.saturating_mul(3).div_ceil(2).min(ADAPTIVE_CAP);
+        if bumped > current {
+            self.output_limit = Some(bumped);
+            true
+        } else {
+            false
+        }
+    }
 
     async fn respond(&mut self, request: Request<'_>) -> Result<Turn, ModelError> {
         self.usage = None;

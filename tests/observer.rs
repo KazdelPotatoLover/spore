@@ -138,7 +138,8 @@ async fn system_prompt_and_observer_work_for_chat_and_responses() {
 
     // 4. 验证开启 truncation_retries 后，连续 finish_reason=length 会发送递增纠偏反馈并最终恢复
     let recover_srv = async {
-        let (sock1, _body1) = read_http_json(&listener).await;
+        let (sock1, body1) = read_http_json(&listener).await;
+        assert_eq!(body1["max_tokens"], 4096);
         write_http_json(
             sock1,
             &json!({
@@ -148,6 +149,7 @@ async fn system_prompt_and_observer_work_for_chat_and_responses() {
         )
         .await;
         let (sock2, body2) = read_http_json(&listener).await;
+        assert_eq!(body2["max_tokens"], 6144);
         let fb1 = body2["messages"].as_array().unwrap().last().unwrap()["content"]
             .as_str()
             .unwrap()
@@ -157,11 +159,12 @@ async fn system_prompt_and_observer_work_for_chat_and_responses() {
             sock2,
             &json!({
                 "choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": "再次过长推理..."}}],
-                "usage": {"prompt_tokens": 110, "completion_tokens": 4096}
+                "usage": {"prompt_tokens": 110, "completion_tokens": 6144}
             }),
         )
         .await;
         let (sock3, body3) = read_http_json(&listener).await;
+        assert_eq!(body3["max_tokens"], 9216);
         let fb2 = body3["messages"].as_array().unwrap().last().unwrap()["content"]
             .as_str()
             .unwrap()
@@ -178,6 +181,7 @@ async fn system_prompt_and_observer_work_for_chat_and_responses() {
         .await;
     };
     let mut trunc_model = OpenAi::new(&format!("http://{addr}/v1/chat/completions"), "m").unwrap();
+    spore::llm::Model::set_output_limit(&mut trunc_model, 4096);
     let mut agent3 = Agent::new(&task, 5, Instant::now() + Duration::from_secs(5));
     agent3.set_truncation_retries(2);
     tokio::join!(

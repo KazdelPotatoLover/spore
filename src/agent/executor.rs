@@ -182,6 +182,7 @@ impl Agent<'_> {
                         && self.model_calls < self.max_rounds =>
                 {
                     truncation_retries += 1;
+                    let _ = model.bump_output_limit();
                     self.record(Round {
                         feedback: Some(truncation_feedback(truncation_retries)),
                         ..Round::default()

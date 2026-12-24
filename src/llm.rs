@@ -68,6 +68,10 @@ pub trait Model {
     fn output_truncated(&self) -> bool {
         false
     }
+    /// 当输出被长度上限截断且启用恢复时，尝试适度放宽单次输出上限。
+    fn bump_output_limit(&mut self) -> bool {
+        false
+    }
     fn respond(
         &mut self,
         request: Request<'_>,

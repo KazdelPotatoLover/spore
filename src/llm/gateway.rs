@@ -75,6 +75,9 @@ impl<M: Model + Send> Model for Route<'_, M> {
     fn output_truncated(&self) -> bool {
         self.client.output_truncated()
     }
+    fn bump_output_limit(&mut self) -> bool {
+        self.client.bump_output_limit()
+    }
     async fn respond(&mut self, request: Request<'_>) -> Result<Turn, ModelError> {
         let _slot = self.group.acquire().await?;
         self.client.respond(request).await
