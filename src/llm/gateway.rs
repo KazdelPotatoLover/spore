@@ -112,7 +112,7 @@ pub(crate) async fn request(
         };
         #[cfg(feature = "console")]
         crate::kernel::monitor::phase("ready");
-        if attempt == 3
+        if attempt == 6
             || *calls >= max_calls
             || !matches!(
                 result,
@@ -126,7 +126,7 @@ pub(crate) async fn request(
             .unwrap_or_default()
             .subsec_nanos()
             % 50;
-        let delay = Duration::from_millis((100 << (attempt - 1)) + u64::from(jitter));
+        let delay = Duration::from_millis((400u64 << (attempt - 1)) + u64::from(jitter));
         #[cfg(feature = "console")]
         crate::kernel::monitor::phase("backoff");
         sleep(delay.max(model.retry_after().unwrap_or_default())).await;

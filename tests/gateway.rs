@@ -262,3 +262,47 @@ async fn rate_limit_wait_is_cancellable_and_consumes_no_permit() {
         &State::Stopped(spore::agent::StopReason::Cancelled)
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn transient_unavailable_burst_recovers_across_exponential_backoff() {
+    let config: Models = toml::from_str(
+        "mode='single'\ndefault='a'\nallowed=['a']\n[providers.a]\nquota_group='shared'",
+    )
+    .unwrap();
+    #[derive(Clone)]
+    struct Burst(std::collections::VecDeque<Result<Turn, ModelError>>);
+    impl Model for Burst {
+        async fn respond(&mut self, _: Request<'_>) -> Result<Turn, ModelError> {
+            self.0.pop_front().unwrap()
+        }
+    }
+    let model = Burst(
+        [
+            Err(ModelError::Unavailable),
+            Err(ModelError::Unavailable),
+            Err(ModelError::Transport),
+            Err(ModelError::Unavailable),
+            Ok(Turn::Final { text: "ok".into() }),
+        ]
+        .into(),
+    );
+    let gateway = Gateway::new(
+        config,
+        [("a".into(), model)].into(),
+        [("shared".into(), 1)].into(),
+    )
+    .unwrap();
+    let task = Task {
+        id: "burst".into(),
+        goal: "恢复".into(),
+    };
+    let mut agent = Agent::new(&task, 10, Instant::now() + Duration::from_secs(30));
+    let mut tools = FixtureTools::default();
+    agent
+        .run(&mut gateway.route("solve"), &mut tools, Instant::now, |s| {
+            s == "ok"
+        })
+        .await;
+    assert_eq!(agent.state(), &State::Completed("ok".into()));
+    assert_eq!(agent.model_calls(), 5);
+}
