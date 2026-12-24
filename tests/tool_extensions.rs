@@ -63,7 +63,7 @@ async fn write_text_and_exec_spillover_preserve_boundaries_and_artifacts() {
         .await;
     assert!(w2.outcome.is_ok());
 
-    // exec 执行大输出命令，验证自动落盘到 .spore_outputs/，且可通过 read_text 回查
+    // exec 执行大输出命令，验证自动落盘到 .spore_outputs/，且截断预览同时保留头尾，并可通过 read_text 回查
     let exec_res = reg
         .invoke(&ToolCall {
             id: "e1".into(),
@@ -76,6 +76,9 @@ async fn write_text_and_exec_spillover_preserve_boundaries_and_artifacts() {
     assert_eq!(exec_res["exit_code"], 0);
     assert_eq!(exec_res["truncated"], true);
     assert_eq!(exec_res["saved"], true);
+    let preview = exec_res["stdout"].as_str().unwrap();
+    assert!(preview.contains("line-0-payload"));
+    assert!(preview.contains("line-39-payload"));
     let saved_path = exec_res["stdout_path"].as_str().unwrap();
     assert!(saved_path.starts_with(".spore_outputs/"));
 
@@ -181,6 +184,58 @@ async fn write_text_and_exec_spillover_preserve_boundaries_and_artifacts() {
         })
         .await;
     assert_eq!(too_big.outcome, Err(ToolError::InvalidArguments));
+
+    // 验证 16 KiB 单页上限与 edit_text 精确局部替换
+    let mut edit_reg = Registry::with_allowed_list(
+        dir.path(),
+        ["read_text", "write_text", "edit_text"]
+            .into_iter()
+            .map(String::from),
+    )
+    .unwrap();
+    edit_reg.set_read_page_limit(16 * 1024);
+    edit_reg.enable_write().unwrap();
+    fs::write(dir.path().join("big16k.txt"), "y".repeat(20_000)).unwrap();
+    let page16 = edit_reg
+        .invoke(&ToolCall {
+            id: "r16k".into(),
+            name: "read_text".into(),
+            arguments: json!({"path": "big16k.txt"}),
+        })
+        .await
+        .outcome
+        .unwrap();
+    assert_eq!(page16["text"].as_str().unwrap().len(), 16 * 1024);
+    assert_eq!(page16["truncated"], true);
+
+    fs::write(dir.path().join("solve.py"), "x = 1\ny = 1\nz = 2\n").unwrap();
+    let ambiguous = edit_reg
+        .invoke(&ToolCall {
+            id: "ed1".into(),
+            name: "edit_text".into(),
+            arguments: json!({"path": "solve.py", "old_text": "= 1", "new_text": "= 9"}),
+        })
+        .await
+        .outcome
+        .unwrap();
+    assert_eq!(ambiguous["edited"], false);
+    assert_eq!(ambiguous["matches"], 2);
+
+    let patched = edit_reg
+        .invoke(&ToolCall {
+            id: "ed2".into(),
+            name: "edit_text".into(),
+            arguments: json!({"path": "solve.py", "old_text": "y = 1", "new_text": "y = 42"}),
+        })
+        .await
+        .outcome
+        .unwrap();
+    assert_eq!(patched["edited"], true);
+    assert_eq!(patched["replacements"], 1);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("solve.py")).unwrap(),
+        "x = 1\ny = 42\nz = 2\n"
+    );
 }
 
 #[tokio::test]

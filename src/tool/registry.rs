@@ -91,7 +91,7 @@ impl<'a> Registry<'a> {
         self
     }
 
-    /// 调整 `read_text` 单页字节上限（默认 1024，最高 4096），减少读取源码或日志的轮次开销。
+    /// 调整 `read_text` 单页字节上限（默认 1024，最高 16384），减少读取源码或日志的轮次开销。
     pub fn set_read_page_limit(&mut self, max_bytes: usize) {
         let limit = max_bytes.clamp(1, native::MAX_PAGE_SIZE);
         self.read_page_limit = limit;
@@ -105,13 +105,16 @@ impl<'a> Registry<'a> {
         self.reads.load(Ordering::Relaxed)
     }
 
-    /// 显式开启工作区受限文本写入工具（默认关闭，不改变只读注册表语义）。
+    /// 显式开启工作区受限文本写入工具（默认关闭，不改变只读注册表语义）；若白名单包含 `edit_text` 一并开放。
     pub fn enable_write(&mut self) -> Result<(), ToolError> {
         if !self.allowed.allows("write_text") {
             return Err(ToolError::Denied);
         }
         if !self.write_enabled {
             self.specs.push(native::write::SPEC.clone());
+            if self.allowed.allows("edit_text") {
+                self.specs.push(native::write::EDIT_SPEC.clone());
+            }
             self.write_enabled = true;
         }
         Ok(())
@@ -143,7 +146,7 @@ impl<'a> Registry<'a> {
         }
         if name.is_empty()
             || native::CATALOG.iter().any(|s| s.name == name)
-            || matches!(name, "write_text" | "exec")
+            || matches!(name, "write_text" | "edit_text" | "exec")
             || self.specs.iter().any(|s| s.name == name)
             || !script.interpreter.is_absolute()
             || !script.path.is_absolute()
@@ -201,12 +204,16 @@ impl<'a> Registry<'a> {
             Read(native::ReadText),
             Find(native::Find),
             Write(native::write::WriteText),
+            Edit(native::write::EditText),
         }
         let operation = match call.name.as_str() {
             "read_text" => native::ReadText::deserialize(&call.arguments).map(Operation::Read),
             "find" => native::Find::deserialize(&call.arguments).map(Operation::Find),
             "write_text" if self.write_enabled => {
                 native::write::WriteText::deserialize(&call.arguments).map(Operation::Write)
+            }
+            "edit_text" if self.write_enabled && self.allowed.allows("edit_text") => {
+                native::write::EditText::deserialize(&call.arguments).map(Operation::Edit)
             }
             _ => return Err(ToolError::UnknownTool),
         }
@@ -220,6 +227,7 @@ impl<'a> Registry<'a> {
                 Operation::Read(args) => native::read(&root, args, project, read_page_limit),
                 Operation::Find(args) => args.run(&root, project),
                 Operation::Write(args) => native::write::write(&root, args),
+                Operation::Edit(args) => native::write::edit(&root, args),
             }
         })
         .await

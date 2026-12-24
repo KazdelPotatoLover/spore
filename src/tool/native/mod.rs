@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 pub(super) const DEFAULT_PAGE_SIZE: usize = 1024;
-pub(super) const MAX_PAGE_SIZE: usize = 4096;
+pub(super) const MAX_PAGE_SIZE: usize = 16 * 1024;
 
 pub(super) fn read_spec(max_bytes: usize) -> ToolSpec {
     let limit = max_bytes.clamp(1, MAX_PAGE_SIZE);
@@ -18,7 +18,7 @@ pub(super) fn read_spec(max_bytes: usize) -> ToolSpec {
     }
     ToolSpec::new(ToolDefinition {
         name: "read_text",
-        description: "读取任务目录内 UTF-8 文本（path 必须为工作区内的相对路径，禁止以 / 开头）。offset 为字节偏移，默认 0；省略 limit 时读取参数定义允许的最大字节数，截断时用 next_offset 续读。",
+        description: "读取任务目录内 UTF-8 文本（path 必须为工作区内的相对路径，禁止以 / 开头）。offset 为字节偏移，默认 0；省略 limit 时读取参数定义允许的最大字节数（最高 16384 字节），截断时用 next_offset 续读。",
         parameters: json!({
             "type":"object","properties":{
                 "path":{"type":"string"},"offset":{"type":"integer","minimum":0},

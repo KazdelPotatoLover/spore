@@ -80,7 +80,7 @@ impl ExecPolicy {
         self.shell.is_absolute()
             && !self.default_timeout.is_zero()
             && self.default_timeout <= self.max_timeout
-            && (256..=3072).contains(&self.preview_bytes)
+            && (256..=8192).contains(&self.preview_bytes)
             && self.max_capture_bytes >= self.preview_bytes
     }
 }
@@ -280,19 +280,45 @@ async fn capture(mut pipe: impl AsyncRead + Unpin, limit: usize) -> std::io::Res
     })
 }
 
-fn utf8_preview(bytes: &[u8], limit: usize) -> (String, bool) {
-    if bytes.len() <= limit {
-        return (String::from_utf8_lossy(bytes).into_owned(), false);
-    }
-    let slice = &bytes[..limit];
-    let text = match std::str::from_utf8(slice) {
+fn utf8_head(bytes: &[u8], limit: usize) -> String {
+    let slice = &bytes[..limit.min(bytes.len())];
+    match std::str::from_utf8(slice) {
         Ok(s) => s.to_owned(),
         Err(e) if e.error_len().is_none() => {
             String::from_utf8_lossy(&slice[..e.valid_up_to()]).into_owned()
         }
         Err(_) => String::from_utf8_lossy(slice).into_owned(),
-    };
-    (text, true)
+    }
+}
+
+fn utf8_tail(bytes: &[u8], limit: usize) -> String {
+    let start = bytes.len().saturating_sub(limit);
+    let mut slice = &bytes[start..];
+    // 跳过段首可能残留的 UTF-8 续字节（10xxxxxx），保证末尾片段边界干净。
+    while let Some(&first) = slice.first() {
+        if (first & 0b1100_0000) == 0b1000_0000 {
+            slice = &slice[1..];
+        } else {
+            break;
+        }
+    }
+    String::from_utf8_lossy(slice).into_owned()
+}
+
+fn utf8_preview(bytes: &[u8], limit: usize) -> (String, bool) {
+    if bytes.len() <= limit {
+        return (String::from_utf8_lossy(bytes).into_owned(), false);
+    }
+    let marker = "\n...[omitted]...\n";
+    if limit <= marker.len() + 32 {
+        return (utf8_head(bytes, limit), true);
+    }
+    let budget = limit - marker.len();
+    let head_len = budget / 3;
+    let tail_len = budget - head_len;
+    let head = utf8_head(bytes, head_len);
+    let tail = utf8_tail(bytes, tail_len);
+    (format!("{head}{marker}{tail}"), true)
 }
 
 fn materialize(
